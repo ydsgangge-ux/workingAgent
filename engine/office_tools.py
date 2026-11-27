@@ -686,7 +686,7 @@ def analyze_image(image_path: str, question: str = "",
             import urllib.request
             base_url = ("https://api.deepseek.com/v1" if provider == "deepseek"
                         else "https://api.openai.com/v1")
-            model = "deepseek-chat" if provider == "deepseek" else "gpt-4o-mini"
+            model = "deepseek-v4-flash" if provider == "deepseek" else "gpt-5-mini"
             payload = json.dumps({
                 "model": model,
                 "messages": [{
@@ -711,7 +711,7 @@ def analyze_image(image_path: str, question: str = "",
         elif provider == "claude":
             import urllib.request
             payload = json.dumps({
-                "model": "claude-3-5-haiku-20241022",
+                "model": "claude-haiku-5-5",
                 "max_tokens": 1000,
                 "messages": [{
                     "role": "user",
@@ -744,7 +744,7 @@ def analyze_image(image_path: str, question: str = "",
                 }]
             }).encode()
             url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-                   f"gemini-1.5-flash:generateContent?key={api_key}")
+                   f"gemini-3.5-flash:generateContent?key={api_key}")
             req = urllib.request.Request(url, data=payload,
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=30) as r:

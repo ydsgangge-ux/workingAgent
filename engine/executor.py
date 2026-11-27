@@ -544,7 +544,7 @@ class BLayerExecutor:
 
         # ── 发起请求 ────────────────────────────────
         body = {
-            "model":      getattr(self.llm, 'model', 'deepseek-chat'),
+            "model":      getattr(self.llm, 'model', 'deepseek-v4-flash'),
             "messages":   msgs,
             "max_tokens": max_tokens,
         }

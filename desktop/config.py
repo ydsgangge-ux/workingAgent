@@ -28,7 +28,7 @@ DEFAULT_CONFIG = {
     "api_key":           "",
     "api_provider":      "deepseek",        # "deepseek" | "ollama"
     "ollama_url":        "http://localhost:11434",
-    "ollama_model":      "qwen2.5:7b",
+    "ollama_model":      "qwen3.8",
     "hotkey_activate":   "ctrl+shift+space",
     "hotkey_screenshot": "ctrl+shift+s",
     "autostart":         False,

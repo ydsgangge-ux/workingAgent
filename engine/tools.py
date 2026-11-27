@@ -3310,7 +3310,7 @@ def annotate_pdf_tool(path: str, pages: str = "all",
 
 @register_tool(
     name="analyze_image",
-    description="分析图片内容。使用独立的多模态模型（非文本LLM），支持 OCR、图表解读、场景描述等。支持 OpenAI GPT-4o / Claude / Gemini / Qwen-VL / GLM-4V / Ollama(llava)",
+    description="分析图片内容。使用独立的多模态模型（非文本LLM），支持 OCR、图表解读、场景描述等。支持 OpenAI GPT-5 / Claude / Gemini / Qwen3.8-VL / GLM-5V / Ollama(qwen3.8)",
     parameters={
         "image_path": {"type": "string", "description": "图片文件路径（jpg/png/gif/webp等）", "required": True},
         "question":   {"type": "string", "description": "关于图片的问题，不填则自动描述图片内容"}

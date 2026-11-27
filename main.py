@@ -224,7 +224,7 @@ class EngineLoader(QThread):
                 api_key      = self.cfg.get("api_key", "") or os.environ.get("DEEPSEEK_API_KEY", ""),
                 provider     = provider,
                 model        = self.cfg.get("llm_model", None),
-                ollama_model = self.cfg.get("ollama_model", "qwen2.5:7b"),
+                ollama_model = self.cfg.get("ollama_model", "qwen3.8"),
                 ollama_url   = self.cfg.get("ollama_url", "http://localhost:11434"),
             )
 

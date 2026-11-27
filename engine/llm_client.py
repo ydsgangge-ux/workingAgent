@@ -129,7 +129,7 @@ class OpenAICompatClient:
 
 # ── DeepSeek（V4 默认开启思考）─────────────────────────────────────────
 class DeepSeekClient(OpenAICompatClient):
-    def __init__(self, api_key: str, model: str = "deepseek-chat"):
+    def __init__(self, api_key: str, model: str = "deepseek-v4-flash"):
         super().__init__(api_key,
                          "https://api.deepseek.com/v1",
                          model)
@@ -145,7 +145,7 @@ class DeepSeekClient(OpenAICompatClient):
 
 # ── OpenAI（o-series 支持 reasoning_effort）───────────────────────────
 class OpenAIClient(OpenAICompatClient):
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini"):
+    def __init__(self, api_key: str, model: str = "gpt-5-mini"):
         super().__init__(api_key,
                          "https://api.openai.com/v1",
                          model)
@@ -182,7 +182,7 @@ class QwenClient(OpenAICompatClient):
 
 # ── 智谱 GLM (ZhipuAI) ───────────────────────────────────────────────
 class ZhipuClient(OpenAICompatClient):
-    def __init__(self, api_key: str, model: str = "glm-4-flash"):
+    def __init__(self, api_key: str, model: str = "glm-5"):
         super().__init__(api_key,
                          "https://open.bigmodel.cn/api/paas/v4",
                          model)
@@ -201,7 +201,7 @@ class ZhipuClient(OpenAICompatClient):
 
 # ── 豆包 (Doubao / 字节跳动 火山引擎) ─────────────────────────────────
 class DoubaoClient(OpenAICompatClient):
-    def __init__(self, api_key: str, model: str = "doubao-pro-32k"):
+    def __init__(self, api_key: str, model: str = "doubao-seed-2-1-pro-260628"):
         super().__init__(api_key,
                          "https://ark.cn-beijing.volces.com/api/v3",
                          model)
@@ -216,7 +216,7 @@ class DoubaoClient(OpenAICompatClient):
 
 # ── Kimi (Moonshot / 月之暗面) ────────────────────────────────────────
 class KimiClient(OpenAICompatClient):
-    def __init__(self, api_key: str, model: str = "moonshot-v1-8k"):
+    def __init__(self, api_key: str, model: str = "kimi-k3"):
         super().__init__(api_key,
                          "https://api.moonshot.cn/v1",
                          model)
@@ -231,7 +231,7 @@ class KimiClient(OpenAICompatClient):
 
 # ── 文心一言 (Baidu ERNIE) ─────────────────────────────────────────────
 class BaiduClient(OpenAICompatClient):
-    def __init__(self, api_key: str, model: str = "ernie-speed-128k"):
+    def __init__(self, api_key: str, model: str = "ernie-5.1"):
         super().__init__(api_key,
                          "https://qianfan.baidubce.com/v2",
                          model)
@@ -239,7 +239,7 @@ class BaiduClient(OpenAICompatClient):
 
 # ── 讯飞星火 (SparkDesk) ─────────────────────────────────────────────
 class SparkClient(OpenAICompatClient):
-    def __init__(self, api_key: str, model: str = "generalv3.5"):
+    def __init__(self, api_key: str, model: str = "spark-x2.6"):
         super().__init__(api_key,
                          "https://spark-api-open.xf-yun.com/v1",
                          model)
@@ -247,7 +247,7 @@ class SparkClient(OpenAICompatClient):
 
 # ── 小米 MiMo（OpenAI 兼容）─────────────────────────────────────────
 class MiMoClient(OpenAICompatClient):
-    def __init__(self, api_key: str, model: str = "mimo-v2.5"):
+    def __init__(self, api_key: str, model: str = "mimo-v2.6-pro"):
         super().__init__(api_key,
                          "https://api.xiaomimimo.com/v1",
                          model)
@@ -257,7 +257,7 @@ class MiMoClient(OpenAICompatClient):
 class ClaudeClient:
     BASE_URL = "https://api.anthropic.com/v1/messages"
 
-    def __init__(self, api_key: str, model: str = "claude-3-5-haiku-20241022"):
+    def __init__(self, api_key: str, model: str = "claude-sonnet-5-5"):
         self.api_key = api_key
         self.model   = model
 
@@ -322,7 +322,7 @@ class ClaudeClient:
 class GeminiClient:
     BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
-    def __init__(self, api_key: str, model: str = "gemini-1.5-flash"):
+    def __init__(self, api_key: str, model: str = "gemini-3.5-flash"):
         self.api_key = api_key
         self.model   = model
 
@@ -383,7 +383,7 @@ class GeminiClient:
 
 # ── Ollama 本地 ───────────────────────────────────────────────────────
 class OllamaClient:
-    def __init__(self, model: str = "qwen2.5:7b",
+    def __init__(self, model: str = "qwen3.8",
                  base_url: str = "http://localhost:11434"):
         self.model    = model
         self.base_url = base_url.rstrip("/")
@@ -474,102 +474,97 @@ PROVIDER_INFO = {
     "deepseek": {
         "name": "DeepSeek",
         "url":  "https://platform.deepseek.com",
-        "models": ["deepseek-chat", "deepseek-reasoner"],
-        "default_model": "deepseek-chat",
+        "models": ["deepseek-v4-pro", "deepseek-v4-flash"],
+        "default_model": "deepseek-v4-flash",
         "thinking_capable": True,
     },
     "openai": {
         "name": "OpenAI",
         "url":  "https://platform.openai.com",
-        "models": ["gpt-4o-mini", "gpt-4o", "gpt-4-turbo", "gpt-3.5-turbo",
-                   "o3-mini", "o4-mini"],
-        "default_model": "gpt-4o-mini",
+        "models": ["gpt-5.4", "gpt-5", "gpt-5-mini", "gpt-5-nano"],
+        "default_model": "gpt-5-mini",
         "thinking_capable": True,
     },
     "claude": {
         "name": "Anthropic Claude",
         "url":  "https://console.anthropic.com",
-        "models": ["claude-3-5-haiku-20241022", "claude-3-5-sonnet-20241022",
-                   "claude-3-opus-20240229"],
-        "default_model": "claude-3-5-haiku-20241022",
+        "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+        "default_model": "claude-sonnet-5-5",
         "thinking_capable": True,
     },
     "gemini": {
         "name": "Google Gemini",
         "url":  "https://aistudio.google.com",
-        "models": ["gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash-exp",
-                   "gemini-2.5-flash-preview-05-20"],
-        "default_model": "gemini-1.5-flash",
+        "models": ["gemini-3.5-flash", "gemini-3.1-pro-preview",
+                   "gemini-3-flash-preview", "gemini-3.1-flash-lite"],
+        "default_model": "gemini-3.5-flash",
         "thinking_capable": True,
     },
     "groq": {
         "name": "Groq (Free tier available)",
         "url":  "https://console.groq.com",
-        "models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant",
-                   "mixtral-8x7b-32768", "gemma2-9b-it"],
-        "default_model": "llama-3.3-70b-versatile",
+        "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b",
+                   "qwen/qwen3.8-27b", "qwen/qwen3.6-27b"],
+        "default_model": "openai/gpt-oss-120b",
         "thinking_capable": False,
     },
     # ── 国产大模型 ──
     "qwen": {
         "name": "通义千问 Qwen",
         "url":  "https://dashscope.console.aliyun.com",
-        "models": ["qwen-turbo", "qwen-plus", "qwen-max", "qwen-long",
-                   "qwen-vl-plus", "qwen-math-plus"],
-        "default_model": "qwen-plus",
+        "models": ["qwen4-max", "qwen3.8-max", "qwen3.7-plus", "qwen3.7-max"],
+        "default_model": "qwen3.7-plus",
         "thinking_capable": True,
     },
     "zhipu": {
         "name": "智谱 GLM",
         "url":  "https://open.bigmodel.cn",
-        "models": ["glm-4-flash", "glm-4-air", "glm-4-plus", "glm-4-long",
-                   "glm-4v-plus"],
-        "default_model": "glm-4-flash",
+        "models": ["glm-5.4", "glm-5", "glm-5.3-flash"],
+        "default_model": "glm-5",
         "thinking_capable": True,
     },
     "doubao": {
         "name": "豆包 Doubao",
         "url":  "https://console.volcengine.com/ark",
-        "models": ["doubao-pro-32k", "doubao-pro-128k", "doubao-lite-32k",
-                   "doubao-pro-4k"],
-        "default_model": "doubao-pro-32k",
+        "models": ["doubao-seed-2-1-pro-260628", "doubao-seed-2-1-turbo",
+                   "doubao-seed-evolving", "doubao-seed-2-0-mini-260215"],
+        "default_model": "doubao-seed-2-1-pro-260628",
         "thinking_capable": True,
     },
     "kimi": {
         "name": "Kimi (Moonshot)",
         "url":  "https://platform.moonshot.cn",
-        "models": ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"],
-        "default_model": "moonshot-v1-8k",
+        "models": ["kimi-k3.1-pro", "kimi-k3", "kimi-k2.8-preview", "kimi-k2.6"],
+        "default_model": "kimi-k3",
         "thinking_capable": True,
     },
     "baidu": {
         "name": "文心一言 Baidu",
         "url":  "https://console.bce.baidu.com/qianfan",
-        "models": ["ernie-speed-128k", "ernie-lite-8k", "ernie-4.0-8k",
-                   "ernie-4.0-turbo-8k"],
-        "default_model": "ernie-speed-128k",
+        "models": ["ernie-5.1", "ernie-5.0", "ernie-4.5-turbo-128k"],
+        "default_model": "ernie-5.1",
         "thinking_capable": False,
     },
     "spark": {
         "name": "讯飞星火 SparkDesk",
         "url":  "https://xinghuo.xfyun.cn",
-        "models": ["generalv3.5", "generalv3", "4.0Ultra"],
-        "default_model": "generalv3.5",
+        "models": ["spark-x2.6", "spark-x2.5", "xsparkx2flash", "generalv3.5"],
+        "default_model": "spark-x2.6",
         "thinking_capable": False,
     },
     "mimo": {
         "name": "小米 MiMo",
         "url":  "https://mimo.mi.com",
-        "models": ["mimo-v2.5", "mimo-v2.5-pro", "mimo-v2.6-pro",
-                   "mimo-v2.6-flash", "mimo-v2.6-pro-ultraspeed"],
-        "default_model": "mimo-v2.5",
+        "models": ["mimo-v2.6-pro", "mimo-v2.6-flash",
+                   "mimo-v2.6-pro-ultraspeed", "mimo-v2-flash"],
+        "default_model": "mimo-v2.6-pro",
         "thinking_capable": True,
     },
     "ollama": {
         "name": "Ollama (Local, Free)",
         "url":  "https://ollama.ai",
         "models": [],
-        "default_model": "qwen2.5:7b",
+        "default_model": "qwen3.8",
         "thinking_capable": False,
     },
 }
@@ -577,7 +572,7 @@ PROVIDER_INFO = {
 
 def create_client(api_key: str = None, provider: str = "deepseek",
                   model: str = None,
-                  ollama_model: str = "qwen2.5:7b",
+                  ollama_model: str = "qwen3.8",
                   ollama_url: str = "http://localhost:11434") -> object:
 
     info = PROVIDER_INFO.get(provider, {})

@@ -1995,8 +1995,8 @@ class SettingsPage(QWidget):
         self._ollama_url = QLineEdit(self._cfg.get("ollama_url", "http://localhost:11434"))
         ol_lay.addWidget(self._ollama_url, 0, 1)
         ol_lay.addWidget(QLabel("Ollama Model:"), 1, 0)
-        self._ollama_model = QLineEdit(self._cfg.get("ollama_model", "qwen2.5:7b"))
-        self._ollama_model.setPlaceholderText("qwen2.5:7b / llama3.1:8b / ...")
+        self._ollama_model = QLineEdit(self._cfg.get("ollama_model", "qwen3.8"))
+        self._ollama_model.setPlaceholderText("qwen3.8 / qwen3.8:27b / gemma4 / ...")
         ol_lay.addWidget(self._ollama_model, 1, 1)
         btn_check_ollama = QPushButton("🔍 Test Ollama")
         btn_check_ollama.setFixedHeight(28)
@@ -2347,7 +2347,7 @@ class SettingsPage(QWidget):
         stt_mimo_lay.addWidget(QLabel("模型："), 0, 0)
         self._stt_mimo_model = QLineEdit(
             self._cfg.get("stt_mimo_model", "mimo-v2.6-flash"))
-        self._stt_mimo_model.setPlaceholderText("mimo-v2.6-flash / mimo-v2.5")
+        self._stt_mimo_model.setPlaceholderText("mimo-v2.6-pro / mimo-v2.6-flash")
         stt_mimo_lay.addWidget(self._stt_mimo_model, 0, 1)
         stt_mimo_lay.addWidget(QLabel("API Key："), 1, 0)
         self._stt_mimo_key = QLineEdit(self._cfg.get("stt_mimo_api_key", ""))
@@ -2848,7 +2848,7 @@ class SettingsPage(QWidget):
         if client.is_running():
             models = client.list_models()
             # 更新模型下拉
-            self._ollama_model.setText(models[0] if models else "qwen2.5:7b")
+            self._ollama_model.setText(models[0] if models else "qwen3.8")
             self._ollama_status.setText(
                 f"✅ Connected  |  Models: {', '.join(models[:4]) or 'none'}"
             )

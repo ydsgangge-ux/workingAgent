@@ -87,7 +87,7 @@ llm = create_client(
     api_key      = config.get("api_key", "") or os.environ.get("DEEPSEEK_API_KEY", ""),
     provider     = provider,
     model        = config.get("llm_model", None),
-    ollama_model = config.get("ollama_model", "qwen2.5:7b"),
+    ollama_model = config.get("ollama_model", "qwen3.8"),
     ollama_url   = config.get("ollama_url", "http://localhost:11434"),
 )
 

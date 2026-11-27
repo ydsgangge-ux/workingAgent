@@ -65,22 +65,23 @@ class CodingSession:
 # 按 provider 分类的编程模型列表
 CODER_MODELS = {
     "deepseek": [
-        ("deepseek-chat",     "DeepSeek Chat（快速）"),
-        ("deepseek-reasoner", "DeepSeek Reasoner（强推理）"),
+        ("deepseek-v4-flash", "DeepSeek V4 Flash（快速）"),
+        ("deepseek-v4-pro",   "DeepSeek V4 Pro（强推理）"),
     ],
     "openai": [
-        ("gpt-4o-mini",  "GPT-4o Mini（快速）"),
-        ("gpt-4o",       "GPT-4o（均衡）"),
-        ("o3-mini",      "O3 Mini（强推理）"),
+        ("gpt-5-mini", "GPT-5 Mini（快速）"),
+        ("gpt-5",      "GPT-5（均衡）"),
+        ("gpt-5.4",    "GPT-5.4（最强）"),
     ],
     "claude": [
-        ("claude-3-5-haiku-20241022",  "Claude 3.5 Haiku（快速）"),
-        ("claude-3-5-sonnet-20241022", "Claude 3.5 Sonnet（强推理）"),
+        ("claude-haiku-5-5",  "Claude Haiku 5.5（快速）"),
+        ("claude-sonnet-5-5", "Claude Sonnet 5.5（强推理）"),
+        ("claude-opus-5-5",   "Claude Opus 5.5（最强）"),
     ],
     "qwen": [
-        ("qwen-turbo", "Qwen Turbo（快速）"),
-        ("qwen-plus",  "Qwen Plus（均衡）"),
-        ("qwen-max",   "Qwen Max（强推理）"),
+        ("qwen3.7-plus", "Qwen3.7 Plus（均衡）"),
+        ("qwen3.8-max",  "Qwen3.8 Max（强推理）"),
+        ("qwen4-max",    "Qwen4 Max（旗舰）"),
     ],
     "ollama": [],  # 从 list_models 动态获取
 }

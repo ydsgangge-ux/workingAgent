@@ -2213,7 +2213,7 @@ async function loadSettings(){
     document.getElementById('cfg-apikey').value=cfg.api_key||'';
     // Ollama
     document.getElementById('cfg-ollama-url').value=cfg.ollama_url||'http://localhost:11434';
-    document.getElementById('cfg-ollama-model').value=cfg.ollama_model||'qwen2.5:7b';
+    document.getElementById('cfg-ollama-model').value=cfg.ollama_model||'qwen3.8';
     sel.onchange=function(){document.getElementById('ollama-fields').style.display=sel.value==='ollama'?'block':'none';};
     sel.onchange();
     // Vision

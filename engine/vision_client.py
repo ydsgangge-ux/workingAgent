@@ -8,7 +8,7 @@
   - Google Gemini (multimodal)
   - 通义千问 Qwen-VL
   - 智谱 GLM-4V
-  - Ollama 本地多模态模型 (llava, llava-llama3, bakllava 等)
+  - Ollama 本地多模态模型 (qwen3.8, gemma4, llava 等)
 """
 
 import os
@@ -23,55 +23,52 @@ from pathlib import Path
 # ── 多模态服务商信息 ──────────────────────────────────────────
 VISION_PROVIDER_INFO = {
     "openai": {
-        "name": "OpenAI (GPT-4o)",
+        "name": "OpenAI (GPT-5)",
         "url": "https://platform.openai.com",
-        "models": ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo"],
-        "default_model": "gpt-4o",
+        "models": ["gpt-5.4", "gpt-5", "gpt-5-mini"],
+        "default_model": "gpt-5-mini",
         "supports": ["image", "video_note"],
     },
     "claude": {
         "name": "Anthropic Claude (Vision)",
         "url": "https://console.anthropic.com",
-        "models": ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022",
-                   "claude-3-opus-20240229"],
-        "default_model": "claude-3-5-sonnet-20241022",
+        "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+        "default_model": "claude-sonnet-5-5",
         "supports": ["image"],
     },
     "gemini": {
         "name": "Google Gemini (Multimodal)",
         "url": "https://aistudio.google.com",
-        "models": ["gemini-2.0-flash", "gemini-1.5-pro", "gemini-1.5-flash"],
-        "default_model": "gemini-2.0-flash",
+        "models": ["gemini-3.5-flash", "gemini-3.1-pro-preview", "gemini-3-flash-preview"],
+        "default_model": "gemini-3.5-flash",
         "supports": ["image", "video", "audio"],
     },
     "qwen": {
         "name": "通义千问 Qwen-VL",
         "url": "https://dashscope.console.aliyun.com",
-        "models": ["qwen-vl-plus", "qwen-vl-max"],
-        "default_model": "qwen-vl-plus",
+        "models": ["qwen3.8-max", "qwen-vl-max", "qwen-vl-plus"],
+        "default_model": "qwen3.8-max",
         "supports": ["image"],
     },
     "zhipu": {
-        "name": "智谱 GLM-4V",
+        "name": "智谱 GLM-5V",
         "url": "https://open.bigmodel.cn",
-        "models": ["glm-4v-plus", "glm-4v"],
-        "default_model": "glm-4v-plus",
+        "models": ["glm-5.4", "glm-5"],
+        "default_model": "glm-5",
         "supports": ["image"],
     },
     "ollama": {
         "name": "Ollama (Local Vision)",
         "url": "https://ollama.ai",
-        "models": ["llava", "llava:13b", "llava-llama3", "bakllava",
-                   "llava-phi3", "minicpm-v"],
-        "default_model": "llava",
+        "models": ["qwen3.8", "gemma4", "llava", "minicpm-v"],
+        "default_model": "qwen3.8",
         "supports": ["image"],
     },
     "mimo": {
-        "name": "小米 MiMo (mimo-v2.5)",
+        "name": "小米 MiMo (mimo-v2.6-pro)",
         "url": "https://mimo.mi.com",
-        "models": ["mimo-v2.5", "mimo-v2.6-pro", "mimo-v2.6-flash",
-                   "mimo-v2.6-pro-ultraspeed"],
-        "default_model": "mimo-v2.5",
+        "models": ["mimo-v2.6-pro", "mimo-v2.6-flash", "mimo-v2.6-pro-ultraspeed"],
+        "default_model": "mimo-v2.6-pro",
         "supports": ["image", "video", "audio"],
     },
 }
@@ -475,8 +472,8 @@ def check_vision_available(config: dict = None) -> Dict:
             "available": True,
             "source": "dedicated",
             "provider": eff_provider,
-            "model": eff_model or "llava",
-            "message": f"Ollama 本地多模态: {eff_model or 'llava'}"
+            "model": eff_model or "qwen3.8",
+            "message": f"Ollama 本地多模态: {eff_model or 'qwen3.8'}"
         }
 
     if eff_api_key and eff_api_key not in ("", "YOUR_API_KEY_HERE"):
