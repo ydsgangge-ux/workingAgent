@@ -39,6 +39,13 @@ DEFAULT_CONFIG = {
     "ocr_language":      "chi_sim+eng",
     "verbose":           True,
     "newsapi_key":       "",     # NewsAPI.org API Key（可选，用于新闻工具）
+    # ── 联网搜索（DeepSeek 官方 Search / Fetch）──
+    "deepseek_search_enabled": True,   # web_search 优先走 DeepSeek 官方搜索
+    "deepseek_search_api_key": "",     # 专用 Key；留空且主模型为 DeepSeek 时复用主 Key
+    # ── 主动学习（网页端 / 定时）──
+    "learn_enabled":      False,  # 是否启用每天定时学习（重启生效）
+    "learn_hour":         8,      # 每天几点学习（0-23）
+    "learn_topics":       "AI人工智能\n科技新闻\n世界新闻",  # 学习主题，每行一个
     # ── 多模态模型配置（Vision）──
     "vision_provider":   "",     # 空则自动继承主 LLM，可设 "openai"/"claude"/"gemini"/"qwen"/"zhipu"/"ollama"
     "vision_model":      "",     # 空则用 provider 默认 vision 模型
@@ -91,6 +98,8 @@ DEFAULT_CONFIG = {
     # ── 企业微信机器人 ──
     "wecom_bot_id":       "",
     "wecom_bot_secret":   "",
+    "wecom_voice_enable": False,  # 回复时附带语音（TTS → AMR）
+    "wecom_voice_emotion": 0.8,   # 情绪强度达到该值才主动发语音（0~1）
     # ── 飞书机器人 ──
     "lark_app_id":        "",
     "lark_app_secret":    "",
@@ -107,6 +116,11 @@ DEFAULT_CONFIG = {
     "qq_voice_emotion":   0.7,                           # 情绪强度达到该值才主动发语音（0~1）
     "qq_voice_cooldown":  600,                           # 同一人语音冷却（秒）
     "qq_voice_group":     False,                         # 群聊里是否也发语音
+    # ── QQ 官方机器人（QQ 开放平台 v2，WebSocket 长连接，无反外挂风险）──
+    "qq_official_enable":  False,                        # 是否启用官方 QQ 机器人通道
+    "qq_official_appid":   "",                           # 机器人 AppID
+    "qq_official_secret":  "",                           # 机器人 AppSecret
+    "qq_official_sandbox": False,                        # 是否使用沙箱环境
     # ── 内嵌可见浏览器（CDP 同源驱动）──
     "use_embedded_browser":  False,   # 开启后主程序内嵌浏览器 Tab，AI 通过 CDP 操作同一页面（保留登录态）
     "embedded_browser_port": 9222,    # QtWebEngine CDP 调试端口

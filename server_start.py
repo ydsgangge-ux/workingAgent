@@ -279,6 +279,18 @@ try:
 except Exception as e:
     print(f"[QQBot] 启动失败（{e}），QQ 不可用")
 
+# ── QQ 官方机器人（开放平台 v2，WebSocket 长连接）──────────
+try:
+    from qq_official_bot import start_qq_official_bot
+
+    _qq_official = start_qq_official_bot(agent, config)
+    if _qq_official is None:
+        print("[QQOfficial] 未启用官方 QQ 机器人")
+    else:
+        print("[QQOfficial] 官方 QQ 机器人已在后台启动")
+except Exception as e:
+    print(f"[QQOfficial] 启动失败（{e}），官方 QQ 不可用")
+
 # ── 启动 Web 服务（主线程阻塞式，适合服务器）────────────────
 import server as _server_module
 import uvicorn

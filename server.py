@@ -355,6 +355,67 @@ async def save_config(req: ConfigUpdate, current: dict = Depends(_require_admin)
     )
     return {"ok": True}
 
+# ── 主动学习（网页端）──────────────────────────────────────
+class LearnRunRequest(BaseModel):
+    topics: list[str] = []
+
+_learn_lock  = threading.Lock()
+_learn_state = {"running": False, "logs": [], "started_at": None}
+
+@app.post("/api/learn/run")
+async def learn_run(req: LearnRunRequest, current: dict = Depends(_require_admin)):
+    """手动触发一次主动学习（后台线程执行）"""
+    if _agent is None or not getattr(_agent, "growth", None):
+        raise HTTPException(status_code=503, detail="AGI 尚未就绪")
+    with _learn_lock:
+        if _learn_state["running"]:
+            raise HTTPException(status_code=409, detail="正在学习中，请稍候")
+        _learn_state["running"] = True
+        _learn_state["started_at"] = datetime.now().strftime("%H:%M:%S")
+        _learn_state["logs"] = [f"[{_learn_state['started_at']}] 🚀 开始学习…"]
+
+    topics = [t.strip() for t in (req.topics or []) if t and t.strip()] or None
+
+    def _log(msg: str):
+        with _learn_lock:
+            logs = _learn_state["logs"]
+            logs.append(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}")
+            if len(logs) > 300:
+                del logs[:100]
+
+    def _run():
+        try:
+            _agent.growth.learn_from_web(topics=topics, log_callback=_log)
+        except Exception as e:
+            _log(f"❌ 学习失败：{e}")
+        finally:
+            _log("✅ 学习结束")
+            with _learn_lock:
+                _learn_state["running"] = False
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {"ok": True}
+
+@app.get("/api/learn/status")
+async def learn_status(current: dict = Depends(_require_admin)):
+    """学习状态 + 日志 + 经历认知"""
+    with _learn_lock:
+        running = bool(_learn_state["running"])
+        logs = list(_learn_state["logs"])
+    cogs = []
+    try:
+        store = getattr(getattr(_agent, "growth", None), "cognition", None)
+        if store is not None:
+            for c in (store.get_all() or [])[:100]:
+                cogs.append({
+                    "content": c.get("content", ""),
+                    "source":  c.get("source", ""),
+                    "strength": c.get("strength"),
+                })
+    except Exception:
+        pass
+    return {"ok": True, "running": running, "logs": logs, "cognitions": cogs}
+
 @app.get("/api/personality")
 async def get_personality(current: dict = Depends(_get_current_user)):
     """读取 personality.json"""
@@ -1218,6 +1279,7 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
     <button class="nav-tab" data-page="hardware" onclick="navTo('hardware')">📱 硬件</button>
     <button class="nav-tab" data-page="memory" onclick="navTo('memory')" id="nav-memory" style="display:none">🧠 记忆库</button>
     <button class="nav-tab" data-page="skills" onclick="navTo('skills')" id="nav-skills" style="display:none">💼 技能库</button>
+    <button class="nav-tab" data-page="learning" onclick="navTo('learning')" id="nav-learning" style="display:none">🎓 学习</button>
     <div class="nav-spacer"></div>
     <span class="nav-user" id="navUser"></span>
     <button class="btn btn-outline btn-sm" onclick="doLogout()">退出</button>
@@ -1363,7 +1425,48 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
 
       <div class="card">
         <div class="section-title">💬 QQ 聊天</div>
-        <div class="hint" style="margin-bottom:8px">仅影响 QQ 线路，飞书/企微/网页/桌面端不受影响。保存后下一条消息即生效，无需重启。</div>
+        <div class="hint" style="margin-bottom:8px">仅影响 QQ 线路，飞书/企微/网页/桌面端不受影响。回复类设置保存后下一条消息即生效；启用/地址/Token 需重启。</div>
+        <div class="toggle">
+          <span class="toggle-label">启用 QQ 机器人（NapCat / OneBot 11）</span>
+          <label class="switch"><input type="checkbox" id="cfg-qq-enable"><span class="slider"></span></label>
+        </div>
+        <div class="field">
+          <label>NapCat WebSocket 地址</label>
+          <input id="cfg-qq-ws" class="input" type="text" placeholder="ws://127.0.0.1:3001">
+        </div>
+        <div class="field">
+          <label>鉴权 Token（OneBot Access Token，可空）</label>
+          <input id="cfg-qq-token" class="input" type="password">
+        </div>
+        <div class="field">
+          <label>允许的 QQ 号（逗号分隔，空=不响应任何人）</label>
+          <input id="cfg-qq-uids" class="input" type="text" placeholder="123456,789012">
+        </div>
+        <div class="field">
+          <label>允许的群号（逗号分隔，空=不接受群聊）</label>
+          <input id="cfg-qq-groups" class="input" type="text">
+        </div>
+        <div class="hint" style="margin-bottom:8px">先在 NapCat 里开启「WebSocket 服务器」，再填地址；白名单为空时机器人不会回复任何人。</div>
+
+        <div style="border-top:1px solid #30363d;margin:.6rem 0 .8rem"></div>
+        <div class="section-title" style="font-size:.95rem">🟦 QQ 官方机器人（推荐，无反外挂风险）</div>
+        <div class="toggle">
+          <span class="toggle-label">启用官方 QQ 机器人（开放平台 v2）</span>
+          <label class="switch"><input type="checkbox" id="cfg-qqoff-enable"><span class="slider"></span></label>
+        </div>
+        <div class="field">
+          <label>AppID</label>
+          <input id="cfg-qqoff-appid" class="input" type="text" placeholder="102xxxxxx">
+        </div>
+        <div class="field">
+          <label>AppSecret</label>
+          <input id="cfg-qqoff-secret" class="input" type="password">
+        </div>
+        <div class="toggle">
+          <span class="toggle-label">使用沙箱环境（测试用）</span>
+          <label class="switch"><input type="checkbox" id="cfg-qqoff-sandbox"><span class="slider"></span></label>
+        </div>
+        <div class="hint" style="margin-bottom:8px">QQ 开放平台创建机器人 → 事件订阅选「WebSocket」→ 填入 AppID/AppSecret，重启生效。群聊需 @ 机器人才响应；官方通道与 NapCat 可并存。</div>
         <div class="toggle">
           <span class="toggle-label">收到消息先发「正在思考…」</span>
           <label class="switch"><input type="checkbox" id="cfg-qq-thinking"><span class="slider"></span></label>
@@ -1468,6 +1571,19 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
             </select>
           </div>
         </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">🔎 联网搜索（DeepSeek Search）</div>
+        <div class="toggle">
+          <span class="toggle-label">启用 DeepSeek 官方搜索 / 网页抓取</span>
+          <label class="switch"><input type="checkbox" id="cfg-ds-search-enable"><span class="slider"></span></label>
+        </div>
+        <div class="field">
+          <label>专用 API Key（留空：主模型为 DeepSeek 时复用主 Key）</label>
+          <input id="cfg-ds-search-key" class="input" type="password" placeholder="sk-...">
+        </div>
+        <div class="hint">web_search 会优先走 DeepSeek（rerank 排序 + 长摘要），不可用时自动回退 DuckDuckGo / Bing。</div>
       </div>
 
       <div class="card">
@@ -1618,6 +1734,11 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
         <div class="section-title">💬 企业微信机器人</div>
         <div class="field"><label>Bot ID</label><input id="ha-wecom-bot-id" class="input" type="text" placeholder="企业微信智能机器人 BotID"></div>
         <div class="field"><label>Bot Secret</label><input id="ha-wecom-bot-secret" class="input" type="password" placeholder="长连接专用 Secret"></div>
+        <div class="toggle">
+          <span class="toggle-label">回复时附带语音（TTS → AMR）</span>
+          <label class="switch"><input type="checkbox" id="ha-wecom-voice"><span class="slider"></span></label>
+        </div>
+        <div class="field"><label>语音触发情绪阈值（0~1；用户发语音或明确要求朗读时不受限）</label><input id="ha-wecom-voice-emotion" class="input" type="number" step="0.05" min="0" max="1" placeholder="0.8"></div>
         <div class="hint">在企业微信管理后台创建智能机器人，选择"长连接"模式获取。重启后生效。</div>
       </div>
 
@@ -1643,6 +1764,43 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
           <button class="btn" style="background:rgba(248,81,73,.15);border:1px solid #f85149;color:#f85149;width:100%;padding:.7rem" onclick="showClearMemory()">🗑  清除记忆</button>
         </div>
         <div class="hint" style="color:#f85149">清除记忆不可撤销！清除后需要重新建立记忆。</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主动学习页（仅管理员） -->
+  <div id="page-learning" class="page">
+    <div class="settings-grid">
+      <div class="card">
+        <div class="section-title">🎓 主动学习</div>
+        <div class="field">
+          <label>学习主题（每行一个）</label>
+          <textarea id="learn-topics" class="input" rows="4" placeholder="AI人工智能&#10;科技新闻&#10;世界新闻"></textarea>
+        </div>
+        <div class="field">
+          <label>每天定时学习</label>
+          <div style="display:flex;gap:.8rem;align-items:center">
+            <select id="learn-hour" class="input" style="max-width:110px"></select>
+            <label class="switch"><input type="checkbox" id="learn-auto"><span class="slider"></span></label>
+            <span class="hint" style="margin:0">开启后每天到点自动学习</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:.8rem;align-items:center;flex-wrap:wrap">
+          <button class="btn save-btn" onclick="learnSave()">💾 保存学习设置</button>
+          <button class="btn btn-outline save-btn" onclick="learnRun()" id="learn-run-btn">🚀 立即学习</button>
+          <span class="ok-msg" id="learn-msg"></span>
+        </div>
+        <div class="hint">学习只写入记忆，不写经历认知；定时任务保存后需重启 workingAgent 生效。</div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">📜 运行日志</div>
+        <pre id="learn-log" style="background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:.8rem;max-height:340px;overflow:auto;font-size:.78rem;line-height:1.6;color:#8b949e;white-space:pre-wrap;margin:0">尚未开始</pre>
+      </div>
+
+      <div class="card">
+        <div class="section-title">🧠 经历认知（只读）</div>
+        <div id="learn-cogs" class="hint">加载中…</div>
       </div>
     </div>
   </div>
@@ -1864,6 +2022,8 @@ function showApp(name,uid){
       if(navMem)navMem.style.display='';
       var navSk=document.getElementById('nav-skills');
       if(navSk)navSk.style.display='';
+      var navLearn=document.getElementById('nav-learning');
+      if(navLearn)navLearn.style.display='';
     }
   }).catch(function(){});
 }
@@ -1878,6 +2038,8 @@ function navTo(page){
   // 进入记忆库页时自动加载
   if(page==='memory'&&!_memLoaded)memLoad();
   if(page==='skills'&&!_skillLoaded)skillLoad();
+  if(page==='learning')learnLoad();
+  else if(_learnTimer){clearInterval(_learnTimer);_learnTimer=null;}
 }
 
 // ── 记忆库 ──
@@ -2252,6 +2414,17 @@ async function loadSettings(){
     document.getElementById('cfg-qoder-maxturns').value=cfg.qoder_max_turns||20;
     // QQ 聊天
     document.getElementById('cfg-qq-thinking').checked=cfg.qq_show_thinking!==false;
+    document.getElementById('cfg-qq-enable').checked=cfg.qq_enable===true;
+    document.getElementById('cfg-qq-ws').value=cfg.qq_ws_url||'ws://127.0.0.1:3001';
+    document.getElementById('cfg-qq-token').value=cfg.qq_access_token||'';
+    document.getElementById('cfg-qq-uids').value=cfg.qq_allowed_uids||'';
+    document.getElementById('cfg-qq-groups').value=cfg.qq_group_whitelist||'';
+    document.getElementById('cfg-qqoff-enable').checked=cfg.qq_official_enable===true;
+    document.getElementById('cfg-qqoff-appid').value=cfg.qq_official_appid||'';
+    document.getElementById('cfg-qqoff-secret').value=cfg.qq_official_secret||'';
+    document.getElementById('cfg-qqoff-sandbox').checked=cfg.qq_official_sandbox===true;
+    document.getElementById('cfg-ds-search-enable').checked=cfg.deepseek_search_enabled!==false;
+    document.getElementById('cfg-ds-search-key').value=cfg.deepseek_search_api_key||'';
     document.getElementById('cfg-qq-len').value=cfg.qq_reply_length||'normal';
     document.getElementById('cfg-qq-split').checked=cfg.qq_split_long!==false;
     document.getElementById('cfg-qq-voice').checked=cfg.qq_voice_enable===true;
@@ -2344,6 +2517,17 @@ async function saveSettings(){
   cfg.qoder_timeout=parseInt(document.getElementById('cfg-qoder-timeout').value)||900;
   cfg.qoder_max_turns=parseInt(document.getElementById('cfg-qoder-maxturns').value)||20;
   cfg.qq_show_thinking=document.getElementById('cfg-qq-thinking').checked;
+  cfg.qq_enable=document.getElementById('cfg-qq-enable').checked;
+  cfg.qq_ws_url=document.getElementById('cfg-qq-ws').value.trim()||'ws://127.0.0.1:3001';
+  cfg.qq_access_token=document.getElementById('cfg-qq-token').value.trim();
+  cfg.qq_allowed_uids=document.getElementById('cfg-qq-uids').value.trim();
+  cfg.qq_group_whitelist=document.getElementById('cfg-qq-groups').value.trim();
+  cfg.qq_official_enable=document.getElementById('cfg-qqoff-enable').checked;
+  cfg.qq_official_appid=document.getElementById('cfg-qqoff-appid').value.trim();
+  cfg.qq_official_secret=document.getElementById('cfg-qqoff-secret').value.trim();
+  cfg.qq_official_sandbox=document.getElementById('cfg-qqoff-sandbox').checked;
+  cfg.deepseek_search_enabled=document.getElementById('cfg-ds-search-enable').checked;
+  cfg.deepseek_search_api_key=document.getElementById('cfg-ds-search-key').value.trim();
   cfg.qq_reply_length=document.getElementById('cfg-qq-len').value;
   cfg.qq_split_long=document.getElementById('cfg-qq-split').checked;
   cfg.qq_voice_enable=document.getElementById('cfg-qq-voice').checked;
@@ -2380,6 +2564,93 @@ async function saveSettings(){
     else{msg.textContent='❌ 保存失败';msg.style.color='var(--danger)';}
   }catch(e){msg.textContent='❌ 网络错误';msg.style.color='var(--danger)';}
   setTimeout(function(){msg.textContent='';},3000);
+}
+
+// ── 主动学习页 ──
+var _learnTimer=null, _learnCfg=null;
+
+function _learnHourInit(){
+  var s=document.getElementById('learn-hour');
+  if(s.options.length)return;
+  for(var h=0;h<24;h++){
+    var o=document.createElement('option');
+    o.value=h;o.textContent=(h<10?'0':'')+h+':00';
+    s.appendChild(o);
+  }
+}
+
+async function learnLoad(){
+  _learnHourInit();
+  try{
+    var r=await fetch('/api/config');var cfg=await r.json();
+    _learnCfg=cfg;
+    document.getElementById('learn-topics').value=cfg.learn_topics||'AI人工智能\n科技新闻\n世界新闻';
+    document.getElementById('learn-hour').value=String(cfg.learn_hour!==undefined?cfg.learn_hour:8);
+    document.getElementById('learn-auto').checked=cfg.learn_enabled===true;
+  }catch(e){}
+  learnRefresh();
+  if(!_learnTimer)_learnTimer=setInterval(learnRefresh,3000);
+}
+
+async function learnSave(){
+  var msg=document.getElementById('learn-msg');
+  try{
+    var cfg=_learnCfg;
+    if(!cfg){var r0=await fetch('/api/config');cfg=await r0.json();}
+    cfg.learn_topics=document.getElementById('learn-topics').value;
+    cfg.learn_hour=parseInt(document.getElementById('learn-hour').value)||0;
+    cfg.learn_enabled=document.getElementById('learn-auto').checked;
+    var r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({config:cfg})});
+    if(r.ok){
+      msg.textContent='✅ 已保存'+(cfg.learn_enabled?'（定时学习重启后生效）':'');
+      msg.style.color='var(--ok)';
+    }else{msg.textContent='❌ 保存失败';msg.style.color='var(--danger)';}
+  }catch(e){msg.textContent='❌ 网络错误';msg.style.color='var(--danger)';}
+  setTimeout(function(){msg.textContent='';},4000);
+}
+
+async function learnRun(){
+  var topics=document.getElementById('learn-topics').value.split('\n')
+    .map(function(s){return s.trim();}).filter(Boolean);
+  var msg=document.getElementById('learn-msg');
+  try{
+    var r=await fetch('/api/learn/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topics:topics})});
+    var d=await r.json().catch(function(){return {};});
+    if(r.ok){msg.textContent='🚀 已开始学习';msg.style.color='var(--ok)';}
+    else{msg.textContent='❌ '+(d.detail||'启动失败');msg.style.color='var(--danger)';}
+  }catch(e){msg.textContent='❌ 网络错误';msg.style.color='var(--danger)';}
+  setTimeout(function(){msg.textContent='';},3000);
+  learnRefresh();
+}
+
+async function learnRefresh(){
+  try{
+    var r=await fetch('/api/learn/status');
+    if(!r.ok)return;
+    var d=await r.json();
+    var btn=document.getElementById('learn-run-btn');
+    if(btn){btn.disabled=!!d.running;btn.textContent=d.running?'⏳ 学习中…':'🚀 立即学习';}
+    var pre=document.getElementById('learn-log');
+    if(pre){
+      var lines=d.logs||[];
+      pre.textContent=lines.length?lines.join('\n'):'尚未开始';
+      pre.scrollTop=pre.scrollHeight;
+    }
+    var box=document.getElementById('learn-cogs');
+    if(box){
+      var kids=d.cognitions||[];
+      if(!kids.length){
+        box.innerHTML='<div class="hint" style="margin:0">暂无经历认知</div>';
+      }else{
+        box.innerHTML=kids.map(function(c){
+          return '<div style="padding:.5rem 0;border-bottom:1px solid #21262d">'+
+            '<div style="color:#c9d1d9;font-size:.8rem;line-height:1.55">'+_esc(c.content||'')+'</div>'+
+            '<div style="color:#6e7681;font-size:.7rem;margin-top:.25rem">'+_esc(c.source||'')+
+            (c.strength!==undefined?' · 强度 '+Number(c.strength).toFixed(2):'')+'</div></div>';
+        }).join('');
+      }
+    }
+  }catch(e){}
 }
 
 // ── 人格页 ──
@@ -2476,6 +2747,8 @@ async function loadHardware(){
     document.getElementById('ha-amap-key').value=ha.amap_key||'';
     document.getElementById('ha-wecom-bot-id').value=ha.wecom_bot_id||ha.bot_id||'';
     document.getElementById('ha-wecom-bot-secret').value=ha.wecom_bot_secret||ha.bot_secret||'';
+    document.getElementById('ha-wecom-voice').checked=ha.wecom_voice_enable===true;
+    document.getElementById('ha-wecom-voice-emotion').value=(ha.wecom_voice_emotion!==undefined?ha.wecom_voice_emotion:0.8);
     document.getElementById('ha-wake-words').value=(ha.wake_words||[]).join(', ');
     // 设备列表
     document.getElementById('ha-devices').innerHTML='';
@@ -2496,6 +2769,8 @@ async function saveHardware(){
     amap_key:document.getElementById('ha-amap-key').value.trim(),
     wecom_bot_id:document.getElementById('ha-wecom-bot-id').value.trim(),
     wecom_bot_secret:document.getElementById('ha-wecom-bot-secret').value.trim(),
+    wecom_voice_enable:document.getElementById('ha-wecom-voice').checked,
+    wecom_voice_emotion:parseFloat(document.getElementById('ha-wecom-voice-emotion').value)||0.8,
     wake_words:document.getElementById('ha-wake-words').value.split(',').map(function(x){return x.trim();}).filter(Boolean),
     devices:{}
   };

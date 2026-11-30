@@ -2509,10 +2509,15 @@ class SettingsPage(QWidget):
         self._wecom_bot_secret.setPlaceholderText("长连接专用 Secret")
         wecom_lay.addWidget(self._wecom_bot_secret, 1, 1)
 
+        self._wecom_voice = QCheckBox("回复时附带语音（TTS → AMR）")
+        self._wecom_voice.setChecked(bool(self._cfg.get("wecom_voice_enable", False)))
+        self._wecom_voice.setToolTip("用户发语音、明确要求朗读，或情绪强度达到阈值时，额外发一条语音气泡")
+        wecom_lay.addWidget(self._wecom_voice, 2, 1)
+
         wecom_hint = QLabel("在企业微信管理后台创建智能机器人，选择「长连接」模式。重启后生效。")
         wecom_hint.setStyleSheet("color:#8b949e;font-size:11px;")
         wecom_hint.setWordWrap(True)
-        wecom_lay.addWidget(wecom_hint, 2, 1)
+        wecom_lay.addWidget(wecom_hint, 3, 1)
 
         # 检测 wecom-aibot-sdk-python 是否安装
         try:
@@ -2656,6 +2661,35 @@ class SettingsPage(QWidget):
             f"color:{'#3fb950' if websocket_ok else '#d29922'};font-size:11px;")
         qq_lay.addWidget(qq_status_lbl, 13, 1)
 
+        # QQ 官方机器人（开放平台 v2，WebSocket 长连接）
+        qqoff_box = QGroupBox("🟦 QQ 官方机器人（开放平台 v2）")
+        qqoff_lay = QGridLayout(qqoff_box)
+
+        self._qqoff_enable = QCheckBox("启用官方 QQ 机器人（无反外挂风险）")
+        self._qqoff_enable.setChecked(bool(self._cfg.get("qq_official_enable", False)))
+        qqoff_lay.addWidget(self._qqoff_enable, 0, 0, 1, 2)
+
+        qqoff_lay.addWidget(QLabel("AppID:"), 1, 0)
+        self._qqoff_appid = QLineEdit(str(self._cfg.get("qq_official_appid", "") or ""))
+        self._qqoff_appid.setPlaceholderText("102xxxxxx")
+        qqoff_lay.addWidget(self._qqoff_appid, 1, 1)
+
+        qqoff_lay.addWidget(QLabel("AppSecret:"), 2, 0)
+        self._qqoff_secret = QLineEdit(str(self._cfg.get("qq_official_secret", "") or ""))
+        self._qqoff_secret.setEchoMode(QLineEdit.EchoMode.Password)
+        qqoff_lay.addWidget(self._qqoff_secret, 2, 1)
+
+        self._qqoff_sandbox = QCheckBox("使用沙箱环境（测试用）")
+        self._qqoff_sandbox.setChecked(bool(self._cfg.get("qq_official_sandbox", False)))
+        qqoff_lay.addWidget(self._qqoff_sandbox, 3, 0, 1, 2)
+
+        qqoff_hint = QLabel(
+            "在 QQ 开放平台创建机器人 → 事件订阅选「WebSocket」→ 填入 AppID/AppSecret，"
+            "重启后生效。群聊需 @ 机器人；可与 NapCat 通道并存。")
+        qqoff_hint.setStyleSheet("color:#8b949e;font-size:11px;")
+        qqoff_hint.setWordWrap(True)
+        qqoff_lay.addWidget(qqoff_hint, 4, 0, 1, 2)
+
         layout.addWidget(api_box)
         layout.addWidget(vision_box)
         layout.addWidget(media_box)
@@ -2670,6 +2704,7 @@ class SettingsPage(QWidget):
         layout.addWidget(wecom_box)
         layout.addWidget(lark_box)
         layout.addWidget(qq_box)
+        layout.addWidget(qqoff_box)
         layout.addWidget(ocr_box)
         layout.addWidget(btn_save)
         layout.addWidget(self._save_msg)
@@ -2986,6 +3021,7 @@ class SettingsPage(QWidget):
         # 企业微信机器人
         self._cfg["wecom_bot_id"]      = self._wecom_bot_id.text().strip()
         self._cfg["wecom_bot_secret"]  = self._wecom_bot_secret.text().strip()
+        self._cfg["wecom_voice_enable"] = self._wecom_voice.isChecked()
         # 飞书机器人
         self._cfg["lark_app_id"]       = self._lark_app_id.text().strip()
         self._cfg["lark_app_secret"]   = self._lark_app_secret.text().strip()
@@ -3002,6 +3038,11 @@ class SettingsPage(QWidget):
         self._cfg["qq_voice_emotion"]   = self._qq_voice_emotion.value() / 100.0
         self._cfg["qq_voice_cooldown"]  = self._qq_voice_cooldown.value()
         self._cfg["qq_voice_group"]     = self._qq_voice_group.isChecked()
+        # QQ 官方机器人
+        self._cfg["qq_official_enable"]  = self._qqoff_enable.isChecked()
+        self._cfg["qq_official_appid"]   = self._qqoff_appid.text().strip()
+        self._cfg["qq_official_secret"]  = self._qqoff_secret.text().strip()
+        self._cfg["qq_official_sandbox"] = self._qqoff_sandbox.isChecked()
 
         # 立即应用语言
         try:

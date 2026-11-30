@@ -655,24 +655,33 @@ def _is_official_host(url: str) -> bool:
 
 
 def _deepseek_tools_enabled() -> bool:
-    """主模型配置为 DeepSeek 时，启用官方 Search / Fetch 接口"""
+    """启用 DeepSeek 官方 Search / Fetch 的条件
+
+    ① 开关未关闭；② 填了专用 Key，或主模型就是 DeepSeek 并配了主 Key
+    """
     try:
         from desktop.config import load_config
         cfg = load_config()
     except Exception:
         return False
-    if "deepseek" not in str(cfg.get("api_provider", "")).lower():
+    if cfg.get("deepseek_search_enabled", True) is False:
         return False
-    return bool(str(cfg.get("api_key", "")).strip())
+    if str(cfg.get("deepseek_search_api_key", "")).strip():
+        return True
+    return ("deepseek" in str(cfg.get("api_provider", "")).lower()
+            and bool(str(cfg.get("api_key", "")).strip()))
 
 
 def _deepseek_post(path: str, payload: dict, timeout: float) -> Optional[dict]:
     """调用 DeepSeek 工具接口（Bearer 鉴权，原始 JSON）"""
     try:
         from desktop.config import load_config
-        api_key = str(load_config().get("api_key", "")).strip()
+        cfg = load_config()
     except Exception:
         return None
+    api_key = str(cfg.get("deepseek_search_api_key") or "").strip()
+    if not api_key and "deepseek" in str(cfg.get("api_provider", "")).lower():
+        api_key = str(cfg.get("api_key", "")).strip()
     if not api_key:
         return None
     req = urllib.request.Request(

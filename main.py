@@ -267,6 +267,18 @@ class EngineLoader(QThread):
             )
             cognition = FormedCognitionStore(DB_FILE)
 
+            # 定时主动学习（网页端「学习」页开关，重启生效）
+            try:
+                if self.cfg.get("learn_enabled"):
+                    _topics = [t.strip() for t in
+                               str(self.cfg.get("learn_topics", "")).splitlines()
+                               if t.strip()] or None
+                    _hour = max(0, min(23, int(self.cfg.get("learn_hour", 8))))
+                    growth.start_daily_learning(topics=_topics, hour=_hour)
+                    print(f"[学习] 已启用定时学习：每天 {_hour:02d}:00")
+            except Exception as e:
+                print(f"[学习] 定时学习启动失败: {e}")
+
             # 身份验证管理器
             auth = AuthManager(DB_FILE)
 
@@ -529,6 +541,16 @@ class AGIApp:
                 self._qq_bot.set_agent(agent)
         except Exception as e:
             print(f"[QQBot] 挂载失败: {e}")
+
+        # QQ 官方机器人（开放平台 v2）：与 NapCat 通道并存
+        try:
+            if getattr(self, "_qq_official_bot", None) is None:
+                from qq_official_bot import start_qq_official_bot
+                self._qq_official_bot = start_qq_official_bot(agent, self.cfg)
+            elif self._qq_official_bot is not None:
+                self._qq_official_bot.set_agent(agent)
+        except Exception as e:
+            print(f"[QQOfficial] 挂载失败: {e}")
 
         # 一次性服务（Web/聊天/调度器）：引擎重载时不能重复启动，
         # 否则端口被占用、定时器叠加，容易引发崩溃

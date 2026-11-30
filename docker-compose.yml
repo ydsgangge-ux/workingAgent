@@ -1,0 +1,31 @@
+# 飞牛 NAS / 任意 Docker 主机部署
+# 用法：
+#   1) 直拉镜像（推荐）：docker compose up -d
+#   2) 本地构建：取消 build 注释，注释掉 image
+services:
+  workingagent:
+    image: ${WA_IMAGE:-ghcr.io/ydsgangge-ux/workingagent:latest}
+    # build: .
+    container_name: workingagent
+    restart: unless-stopped
+    ports:
+      - "18765:18765"   # 管理台 / Web 设置
+      - "18767:18767"   # 网页聊天
+      - "18766:18766"   # 手机外出摄像头
+    environment:
+      - TZ=Asia/Shanghai
+      - AGI_PORT=18765
+      # 企业微信智能机器人（可选）
+      # - WECOM_BOT_ID=
+      # - WECOM_BOT_SECRET=
+    volumes:
+      - ./data:/root/.workingagent          # config.json / memory.db / 日志 / 桌宠素材
+      - ./downloads:/app/downloads          # 智能体产物、收到的图片文件
+      - ./workspace:/app/workspace          # 编码智能体工作区
+      - ./cache:/root/.cache                # sentence-transformers / huggingface 模型缓存
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18765/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s

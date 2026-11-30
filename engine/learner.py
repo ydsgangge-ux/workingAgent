@@ -17,7 +17,7 @@ import sqlite3
 from engine.db_guard import guarded_connect
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional
 
@@ -533,7 +533,7 @@ AGI回应："{ai_response[:200]}"
                 # 计算距离下次触发的秒数
                 next_run = now.replace(hour=hour, minute=0, second=0, microsecond=0)
                 if next_run <= now:
-                    next_run = next_run.replace(day=now.day + 1)
+                    next_run = next_run + timedelta(days=1)
                 wait_sec = (next_run - now).total_seconds()
                 time.sleep(wait_sec)
                 self.learn_from_web(topics=topics, log_callback=log_callback)
