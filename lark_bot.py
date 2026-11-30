@@ -407,8 +407,22 @@ class LarkBot:
             return f"[图片:{path}]", ""
 
     def _run_and_reply(self, message_id, chat_id, sender_id, user_input):
-        self._http.reply_text(message_id, "正在思考…")
         lark_uid = f"lark_{sender_id}" if sender_id else ""
+
+        # 账号绑定 / 解绑指令：拦截后直接回复
+        if lark_uid:
+            try:
+                from engine.identity import handle_bind_command
+                tip = handle_bind_command(
+                    getattr(self._agent, "identity", None), user_input,
+                    lark_uid, "lark", f"飞书_{sender_id[:6]}")
+                if tip:
+                    self._http.reply_text(message_id, tip)
+                    return
+            except Exception as e:
+                print(f"[LarkBot] 绑定指令处理失败: {e}")
+
+        self._http.reply_text(message_id, "正在思考…")
         try:
             from engine.executor import temp_confirm
             with temp_confirm(
@@ -419,6 +433,7 @@ class LarkBot:
                     user_input,
                     override_uid=lark_uid,
                     override_uname=f"飞书_{sender_id[:6]}" if sender_id else "",
+                    channel="lark",
                 )
             reply = (
                 result.get("response")

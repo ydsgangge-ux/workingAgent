@@ -1200,19 +1200,30 @@ class MemoryPage(QWidget):
             user_id = self._auth_ref().user_id
 
         try:
+            # 跨渠道身份合并：同一人名下所有账号的记忆一起展示
+            from engine.memory import uid_filter
+            uid_scope = [user_id] if user_id else None
+            if user_id:
+                try:
+                    from engine.identity import get_resolver
+                    _r = get_resolver(self.db_file)
+                    uid_scope = _r.uid_set(_r.person_of(user_id))
+                except Exception:
+                    pass
+            clause, uid_params = uid_filter(uid_scope, include_shared=True)
+
             with guarded_connect(self.db_file) as conn:
                 if user_id:
                     rows = conn.execute(
                         "SELECT id,content,modality,level,emotion_json,"
                         "importance,created_at FROM memories "
-                        "WHERE user_id=? OR user_id='default' OR user_id='system' "
+                        f"WHERE {clause} "
                         "ORDER BY created_at DESC, importance DESC LIMIT 300",
-                        (user_id,)
+                        uid_params
                     ).fetchall()
                     total = conn.execute(
-                        "SELECT COUNT(*) FROM memories "
-                        "WHERE user_id=? OR user_id='default' OR user_id='system'",
-                        (user_id,)
+                        f"SELECT COUNT(*) FROM memories WHERE {clause}",
+                        uid_params
                     ).fetchone()[0]
                 else:
                     rows = conn.execute(
@@ -1701,9 +1712,11 @@ class SettingsPage(QWidget):
     # Qoder 模型列表后台加载完成
     _qoder_models_ready = pyqtSignal(list)
 
-    def __init__(self, parent=None):
+    def __init__(self, db_file: str = "", auth_ref=None, parent=None):
         super().__init__(parent)
         self._cfg = load_config()
+        self._auth_ref = auth_ref      # callable，返回 AuthManager 或 None
+        self.db_file = db_file or ""
         self._setup_ui()
 
     def _setup_ui(self):
@@ -2085,6 +2098,51 @@ class SettingsPage(QWidget):
             "Tesseract 语言代码，如 chi_sim+eng\n"
             "需要安装：https://github.com/tesseract-ocr/tesseract"
         ), 1, 1)
+
+        # ── 账号绑定（跨渠道身份关联）──
+        bind_box = QGroupBox("🔗 账号绑定")
+        bind_lay = QVBoxLayout(bind_box)
+
+        bind_desc = QLabel(
+            "把 QQ / 企业微信 / 飞书账号绑定到当前登录账号后，"
+            "这些账号会和本地账号共享记忆、对话历史和用户画像。"
+        )
+        bind_desc.setWordWrap(True)
+        bind_desc.setStyleSheet("color:#8b949e;font-size:11px;")
+        bind_lay.addWidget(bind_desc)
+
+        bind_code_row = QHBoxLayout()
+        self._bind_code_btn = QPushButton("生成绑定码")
+        self._bind_code_btn.clicked.connect(self._on_gen_bind_code)
+        self._bind_code_lbl = QLabel("")
+        self._bind_code_lbl.setStyleSheet(
+            "font-size:20px;font-weight:600;letter-spacing:4px;color:#58a6ff;")
+        bind_code_row.addWidget(self._bind_code_btn)
+        bind_code_row.addWidget(self._bind_code_lbl)
+        bind_code_row.addStretch()
+        bind_lay.addLayout(bind_code_row)
+
+        self._bind_hint = QLabel("生成后 5 分钟内，在 QQ / 企业微信 / 飞书私聊里直接发送 6 位数字，或发送：绑定 123456")
+        self._bind_hint.setWordWrap(True)
+        self._bind_hint.setStyleSheet("color:#8b949e;font-size:11px;")
+        bind_lay.addWidget(self._bind_hint)
+
+        bind_list_row = QHBoxLayout()
+        bind_list_row.addWidget(QLabel("已绑定账号："))
+        self._bind_list = QListWidget()
+        self._bind_list.setMaximumHeight(110)
+        bind_list_row.addWidget(self._bind_list, 1)
+        bind_lay.addLayout(bind_list_row)
+
+        bind_btn_row = QHBoxLayout()
+        self._bind_refresh_btn = QPushButton("刷新")
+        self._bind_refresh_btn.clicked.connect(self._refresh_bind_list)
+        self._bind_unbind_btn = QPushButton("解绑选中")
+        self._bind_unbind_btn.clicked.connect(self._on_unbind_selected)
+        bind_btn_row.addWidget(self._bind_refresh_btn)
+        bind_btn_row.addWidget(self._bind_unbind_btn)
+        bind_btn_row.addStretch()
+        bind_lay.addLayout(bind_btn_row)
 
         # 保存按钮
         btn_save = QPushButton("💾  保存设置")
@@ -2706,6 +2764,7 @@ class SettingsPage(QWidget):
         layout.addWidget(qq_box)
         layout.addWidget(qqoff_box)
         layout.addWidget(ocr_box)
+        layout.addWidget(bind_box)
         layout.addWidget(btn_save)
         layout.addWidget(self._save_msg)
         layout.addStretch()
@@ -2714,6 +2773,78 @@ class SettingsPage(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(scroll)
+
+    # ── 账号绑定 ──────────────────────────────────
+    def _bind_uid(self) -> str:
+        """当前登录账号（未登录返回空）"""
+        try:
+            auth = self._auth_ref() if callable(self._auth_ref) else None
+            if auth and auth.is_verified():
+                return auth.user_id or ""
+        except Exception:
+            pass
+        return ""
+
+    def _bind_resolver(self):
+        if not self.db_file:
+            from desktop.config import DB_FILE
+            self.db_file = str(DB_FILE)
+        from engine.identity import get_resolver
+        return get_resolver(self.db_file)
+
+    def _on_gen_bind_code(self):
+        uid = self._bind_uid()
+        if not uid:
+            self._bind_hint.setText("❌ 请先在主界面登录后再生成绑定码")
+            return
+        try:
+            code, err = self._bind_resolver().make_code(uid)
+        except Exception as e:
+            self._bind_hint.setText(f"❌ 生成失败：{e}")
+            return
+        if err:
+            self._bind_hint.setText(f"❌ {err}")
+            return
+        self._bind_code_lbl.setText(code)
+        self._bind_hint.setText(
+            f"5 分钟内有效：在 QQ / 企业微信 / 飞书私聊里直接发送 {code}，"
+            f"或发送“绑定 {code}”")
+
+    def _refresh_bind_list(self):
+        self._bind_list.clear()
+        uid = self._bind_uid()
+        if not uid:
+            return
+        try:
+            for link in self._bind_resolver().links(uid):
+                name = link.get("display_name") or link["external_id"]
+                item = QListWidgetItem(f"【{link['channel_label']}】{name}")
+                item.setData(Qt.ItemDataRole.UserRole, link["external_id"])
+                self._bind_list.addItem(item)
+        except Exception:
+            pass
+
+    def _on_unbind_selected(self):
+        item = self._bind_list.currentItem()
+        if not item:
+            self._bind_hint.setText("请先在列表里选中要解绑的账号")
+            return
+        uid = self._bind_uid()
+        external_id = item.data(Qt.ItemDataRole.UserRole)
+        try:
+            ok, msg = self._bind_resolver().unlink(external_id, person_id=uid)
+        except Exception as e:
+            self._bind_hint.setText(f"❌ 解绑失败：{e}")
+            return
+        self._bind_hint.setText(("✅ " if ok else "❌ ") + msg)
+        self._refresh_bind_list()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        try:
+            self._refresh_bind_list()
+        except Exception:
+            pass
 
     def _on_provider_changed(self, idx: int):
         from engine.llm_client import PROVIDER_INFO
@@ -6064,7 +6195,9 @@ class MainWindow(QMainWindow):
         self._tabs.setTabToolTip(8, "主动学习")
 
         # 设置页
-        self.settings_page = SettingsPage()
+        self.settings_page = SettingsPage(
+            db_file=self.db_file,
+            auth_ref=lambda: getattr(self, '_auth', None))
         self.settings_page.settings_changed.connect(self._on_settings_changed)
         self._tabs.addTab(self.settings_page, "⚙️")
         self._tabs.setTabToolTip(9, "设置")

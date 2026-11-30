@@ -358,6 +358,20 @@ class WecomBot:
                 await self._quick_reply(frame, tip)
                 return
 
+        # 账号绑定 / 解绑指令：拦截后直接回复
+        if wecom_uid:
+            try:
+                from engine.identity import handle_bind_command
+                tip = handle_bind_command(
+                    getattr(self._agent, "identity", None),
+                    display_text or content,
+                    f"wecom_{wecom_uid}", "wecom", f"企微_{wecom_uid}")
+                if tip:
+                    await self._quick_reply(frame, tip)
+                    return
+            except Exception as e:
+                print(f"[WecomBot] 绑定指令处理失败: {e}")
+
         # 第一步：立刻发占位消息（企业微信要求5秒内必须回复）
         stream_id = generate_req_id("stream")
         try:
@@ -381,6 +395,7 @@ class WecomBot:
                         content,
                         override_uid=f"wecom_{wecom_uid}" if wecom_uid else "",
                         override_uname=wecom_uname,
+                        channel="wecom",
                     )
 
             result = await asyncio.to_thread(_work)

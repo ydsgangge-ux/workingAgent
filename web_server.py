@@ -108,6 +108,48 @@ def me():
     return jsonify({"ok": True, "name": info["name"], "user_id": info["user_id"]})
 
 
+# ── 跨渠道账号绑定 ───────────────────────────────
+@app.route("/api/identity/code", methods=["POST"])
+def identity_code():
+    info = _check_auth()
+    if not info:
+        return jsonify({"ok": False, "error": "未登录"}), 401
+    resolver = getattr(_agent, "identity", None) if _agent else None
+    if not resolver:
+        return jsonify({"ok": False, "error": "身份服务未就绪"}), 503
+    code, err = resolver.make_code(info["user_id"])
+    if err:
+        return jsonify({"ok": False, "error": err}), 500
+    return jsonify({"ok": True, "code": code, "expires_in": 300})
+
+
+@app.route("/api/identity/links")
+def identity_links():
+    info = _check_auth()
+    if not info:
+        return jsonify({"ok": False, "error": "未登录"}), 401
+    resolver = getattr(_agent, "identity", None) if _agent else None
+    if not resolver:
+        return jsonify({"ok": False, "error": "身份服务未就绪"}), 503
+    return jsonify({"ok": True, "links": resolver.links(info["user_id"])})
+
+
+@app.route("/api/identity/unlink", methods=["POST"])
+def identity_unlink():
+    info = _check_auth()
+    if not info:
+        return jsonify({"ok": False, "error": "未登录"}), 401
+    resolver = getattr(_agent, "identity", None) if _agent else None
+    if not resolver:
+        return jsonify({"ok": False, "error": "身份服务未就绪"}), 503
+    data = request.get_json(silent=True) or {}
+    external_id = (data.get("external_id") or "").strip()
+    if not external_id:
+        return jsonify({"ok": False, "error": "缺少账号标识"}), 400
+    ok, msg = resolver.unlink(external_id, person_id=info["user_id"])
+    return jsonify({"ok": ok, "message": msg})
+
+
 @app.route("/api/personality")
 def get_personality():
     info = _check_auth()

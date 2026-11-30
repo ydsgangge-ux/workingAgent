@@ -430,6 +430,20 @@ class QQBot:
                        uname: str, user_input: str, group_ctx: str = "",
                        voice_in: bool = False):
         at_user = user_id if kind == "group" else ""
+
+        # 账号绑定 / 解绑指令：私聊里拦截，不进入对话
+        if kind != "group":
+            try:
+                from engine.identity import handle_bind_command
+                tip = handle_bind_command(
+                    getattr(self._agent, "identity", None), user_input,
+                    f"qq_{user_id}", "qq", f"QQ_{uname}"[:40])
+                if tip:
+                    self._reply(kind, target, tip)
+                    return
+            except Exception as e:
+                print(f"[QQBot] 绑定指令处理失败: {e}")
+
         if self._show_thinking:
             self._reply(kind, target, "正在思考…", at_user=at_user)
 

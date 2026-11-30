@@ -30,6 +30,25 @@ from engine.models import (
 )
 
 
+def uid_filter(user_id, column: str = "user_id",
+               include_shared: bool = False):
+    """把「单个 uid」或「uid 列表」统一成 SQL 条件与参数。
+
+    跨渠道身份合并后，一个“人”可能对应多个账号 uid，检索时一起查。
+    include_shared=True 时额外带上 default / system 的共享记忆（保持旧行为）。
+    """
+    if user_id is None:
+        return "", []
+    ids = [user_id] if isinstance(user_id, str) else [u for u in user_id if u]
+    if not ids:
+        return "", []
+    placeholders = ",".join("?" * len(ids))
+    if include_shared:
+        return (f"({column} IN ({placeholders}) "
+                f"OR {column} IN ('default','system'))", list(ids))
+    return f"{column} IN ({placeholders})", list(ids)
+
+
 def cosine_similarity(a: List[float], b: List[float]) -> float:
     """余弦相似度（纯 Python，向量化路径不可用时的回退）"""
     if not a or not b or len(a) != len(b):
@@ -317,12 +336,13 @@ class MemoryStore:
         level: Optional[MemoryLevel] = None,
         min_importance: float = 0.0,
         emotion_filter: Optional[EmotionType] = None,
-        user_id: Optional[str] = None
+        user_id=None
     ) -> List[Tuple[MemoryNode, float]]:
         """
         语义检索记忆
         返回 (节点, 相似度分数) 列表，按分数降序
         user_id=None 时检索所有用户（兼容旧行为）
+        user_id 支持传入 uid 列表（跨渠道身份合并后一起检索）
 
         检索路径：
           1. 优先走向量化快速路径（numpy 矩阵乘法，O(n) 但在 C 层执行）
@@ -381,9 +401,10 @@ class MemoryStore:
         if min_importance > 0:
             conditions.append("importance>=?")
             params.append(min_importance)
-        if user_id is not None:
-            conditions.append("(user_id=? OR user_id='default' OR user_id='system')")
-            params.append(user_id)
+        clause, uid_params = uid_filter(user_id, include_shared=True)
+        if clause:
+            conditions.append(clause)
+            params.extend(uid_params)
         where = " AND ".join(conditions)
 
         # 显式列名查询（列顺序与 SELECT * 一致，_row_to_node 可直接复用）
@@ -499,9 +520,10 @@ class MemoryStore:
         if min_importance > 0:
             conditions.append("importance>=?")
             params.append(min_importance)
-        if user_id is not None:
-            conditions.append("(user_id=? OR user_id='default' OR user_id='system')")
-            params.append(user_id)
+        clause, uid_params = uid_filter(user_id, include_shared=True)
+        if clause:
+            conditions.append(clause)
+            params.extend(uid_params)
         where = " AND ".join(conditions)
 
         with guarded_connect(self.db_path) as conn:
@@ -540,9 +562,10 @@ class MemoryStore:
         if level:
             conditions.append("level=?")
             params.append(level.value)
-        if user_id:
-            conditions.append("user_id=?")
-            params.append(user_id)
+        clause, uid_params = uid_filter(user_id)
+        if clause:
+            conditions.append(clause)
+            params.extend(uid_params)
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         with guarded_connect(self.db_path) as conn:
             rows = conn.execute(
@@ -561,9 +584,10 @@ class MemoryStore:
         """按层级拉取全部记忆（含 embedding），供联想扫描用"""
         conditions = ["level=?"]
         params: list = [level.value]
-        if user_id is not None:
-            conditions.append("(user_id=? OR user_id='default' OR user_id='system')")
-            params.append(user_id)
+        clause, uid_params = uid_filter(user_id, include_shared=True)
+        if clause:
+            conditions.append(clause)
+            params.extend(uid_params)
         where = " AND ".join(conditions)
         sql = (f"SELECT * FROM memories WHERE {where} "
                f"ORDER BY importance DESC, created_at DESC")
@@ -597,14 +621,20 @@ class MemoryStore:
             conn.commit()
 
     def get_recent_interactions(
-        self, limit: int = 10, user_id: str = "default"
+        self, limit: int = 10, user_id="default"
     ) -> List[tuple]:
-        """取最近 N 条对话记录（时间倒序），用于启动时恢复上下文"""
+        """取最近 N 条对话记录（时间倒序），用于启动时恢复上下文。
+
+        user_id 可以是单个 uid 或 uid 列表（跨渠道身份合并后一起恢复）。
+        """
+        clause, params = uid_filter(user_id)
+        where = f"WHERE {clause}" if clause else ""
         with guarded_connect(self.db_path) as conn:
             rows = conn.execute(
-                "SELECT user_input, response, timestamp FROM interactions "
-                "WHERE user_id=? ORDER BY timestamp DESC LIMIT ?",
-                (user_id, limit)
+                "SELECT user_input, response, timestamp, user_id, user_name "
+                "FROM interactions "
+                f"{where} ORDER BY timestamp DESC LIMIT ?",
+                (*params, limit)
             ).fetchall()
         return rows
 
@@ -622,9 +652,10 @@ class MemoryStore:
         if level:
             conditions.append("level=?")
             params.append(level.value)
-        if user_id:
-            conditions.append("user_id=?")
-            params.append(user_id)
+        clause, uid_params = uid_filter(user_id)
+        if clause:
+            conditions.append(clause)
+            params.extend(uid_params)
         where = " AND ".join(conditions)
         with guarded_connect(self.db_path) as conn:
             rows = conn.execute(
@@ -648,9 +679,10 @@ class MemoryStore:
         """
         conditions = ["timestamp >= ?", "timestamp <= ?"]
         params: list = [start_date, end_date]
-        if user_id:
-            conditions.append("user_id=?")
-            params.append(user_id)
+        clause, uid_params = uid_filter(user_id)
+        if clause:
+            conditions.append(clause)
+            params.extend(uid_params)
         where = " AND ".join(conditions)
         with guarded_connect(self.db_path) as conn:
             rows = conn.execute(

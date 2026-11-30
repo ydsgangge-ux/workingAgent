@@ -17,11 +17,12 @@ from datetime import datetime
 from engine.models import (
     PersonalityCore, EmotionState, EmotionType, MemoryModality, MemoryLevel
 )
-from engine.memory import MemoryStore
+from engine.memory import MemoryStore, uid_filter
 from engine.memory_manager import HierarchicalMemoryManager
 from engine.user_profile import UserProfileManager
 from engine.learner import GrowthEngine, FormedCognitionStore
 from engine.auth import AuthManager, AuthState
+from engine.identity import uid_channel
 
 
 # ── DeepSeek 64K 上下文预算分配 ──────────────────
@@ -182,6 +183,22 @@ QQ_VOICE_HINT = """【语音能力】你可以选择用语音回复：在回复�
 选语音时：不写（动作描写）、不用 Markdown、不用 [表情:x]，全文不超过 240 字，写成能直接念出来的话。
 不选语音就别加这个标记。不要说自己发不了语音——你确实可以发。"""
 
+# 渠道场景提示：让角色明确「此刻在用什么软件和对方说话」
+CHANNEL_SCENE = {
+    "qq": "你现在正在用 QQ 和对方聊天，你说的话会出现在对方的 QQ 里。",
+    "qqoff": "你现在通过 QQ 官方机器人和对方聊天，你说的话会出现在对方的 QQ 里。",
+    "wecom": "你现在正在用企业微信和对方聊天，你说的话会出现在对方的企业微信里。",
+    "lark": "你现在正在用飞书和对方聊天，你说的话会出现在对方的飞书里。",
+}
+
+# 各渠道真实具备的发送能力（语音是否可用由设置开关决定）
+CHANNEL_CAPS = {
+    "qqoff": "你可以发文字、图片、文件{voice}。QQ 机器人单条消息的回复次数有限，"
+             "尽量一次把话说完，别连发很多条。",
+    "wecom": "你可以发文字、图片、文件、视频{voice}。",
+    "lark": "你可以发文字、图片、文件。",
+}
+
 # QQ 回复长度提示：由设置里的 qq_reply_length 决定
 QQ_LENGTH_HINTS = {
     "short": "【回复长度】简短：控制在 50 字以内，一两句话说完，不解释、不列点。",
@@ -209,6 +226,7 @@ class ConsciousnessAgent:
         simlife_client=None,
         hardware_bridge=None,
         skill_store=None,
+        identity_resolver=None,
     ):
         self.personality = personality
         self.memory      = memory_manager
@@ -223,6 +241,16 @@ class ConsciousnessAgent:
         self.bridge      = hardware_bridge    # 硬件桥接层（传感器+视觉）
         self.skill_store = skill_store        # 可复用技能库（阶段3，可选）
         self._cfg        = {}                 # 延迟加载配置
+
+        # 跨渠道身份关联（网页/桌面账号 ↔ QQ / 企微 / 飞书）
+        if identity_resolver is None:
+            try:
+                from engine.identity import get_resolver
+                identity_resolver = get_resolver(memory_manager.store.db_path)
+            except Exception as e:
+                print(f"[身份] 初始化失败（不影响对话）: {e}")
+                identity_resolver = None
+        self.identity = identity_resolver
         # 多用户对话历史隔离：{uid: [消息列表]}
         self.conversation_history: Dict[str, List[Dict]] = {}
         self.current_emotion = EmotionState()
@@ -312,37 +340,50 @@ class ConsciousnessAgent:
             if len(history) > HISTORY_STORE_LIMIT:
                 self.conversation_history[uid] = history[-HISTORY_STORE_LIMIT:]
 
-    def append_turn_to_history(self, user_input: str, response: str, uid: str = None) -> None:
+    def append_turn_to_history(self, user_input: str, response: str, uid: str = None,
+                               user_name: str = "") -> None:
         """一次追加一轮对话（用户消息+AI回复），保证原子性。
-        用 RLock 避免多线程下 user/assistant 消息交叉。"""
+        用 RLock 避免多线程下 user/assistant 消息交叉。
+        user_name 记录该条消息来自哪个渠道身份，跨渠道合并时不混淆。"""
         if uid is None:
             uid = (self.auth.user_id if self.auth and self.auth.is_verified()
                    else "default")
         with self._history_lock:
             history = self._get_history(uid)
             _now = datetime.now().isoformat()
-            history.append({"role": "user", "content": user_input, "ts": _now})
+            history.append({"role": "user", "content": user_input,
+                            "user_name": user_name or "", "ts": _now})
             history.append({"role": "assistant", "content": response, "ts": _now})
             if len(history) > HISTORY_STORE_LIMIT:
                 self.conversation_history[uid] = history[-HISTORY_STORE_LIMIT:]
 
-    def _restore_recent_conversation(self, user_id: str = "default", user_name: str = ""):
+    def _restore_recent_conversation(self, user_id: str = "default", user_name: str = "",
+                                     uid_set=None):
         """从 interactions 表恢复最近对话到 conversation_history（按用户隔离，每个 uid 只恢复一次）
 
         延迟到 process() 中拿到真实 user_id 后才调用，避免 __init__ 时身份未知。
+        uid_set 为该人名下全部账号，传入时一起合并恢复。
         """
         if user_id in self._history_restored:
             return
         self._history_restored.add(user_id)
         try:
-            rows = self.memory.store.get_recent_interactions(limit=10, user_id=user_id)
+            rows = self.memory.store.get_recent_interactions(
+                limit=10, user_id=uid_set or user_id)
             history = self._get_history(user_id)
             for row in reversed(rows):
                 row_ts = str(row[2]) if len(row) > 2 and row[2] else ""
+                # 跨渠道合并时标注来源，避免 AI 把别的渠道说的话当成本轮上下文
+                row_uid = str(row[3]) if len(row) > 3 and row[3] else ""
+                row_uname = str(row[4]) if len(row) > 4 and row[4] else ""
+                _src = uid_channel(row_uid)
+                _uname = row_uname or user_name or user_id
+                if _src:
+                    _uname = f"{_uname}（{_src}）"
                 if row[0]:
                     history.append({
                         "role": "user", "content": row[0],
-                        "user_name": user_name or user_id,
+                        "user_name": _uname,
                         "ts": row_ts,
                     })
                 if row[1]:
@@ -360,11 +401,13 @@ class ConsciousnessAgent:
         try:
             from datetime import datetime as _dt
             import sqlite3
+            clause, params = uid_filter(user_id)
+            where = f"WHERE {clause}" if clause else ""
             with sqlite3.connect(self.memory.store.db_path) as conn:
                 ts = conn.execute(
-                    "SELECT timestamp FROM interactions WHERE user_id=? "
+                    f"SELECT timestamp FROM interactions {where} "
                     "ORDER BY timestamp DESC LIMIT 1",
-                    (user_id,)
+                    params
                 ).fetchone()
             if not ts or not ts[0]:
                 return ""
@@ -419,8 +462,30 @@ class ConsciousnessAgent:
             current_user_name = (self.auth.current_name if self.auth and self.auth.is_verified()
                                  else "访客")
 
-        # 延迟恢复对话上下文（拿到真实 user_id 后才加载，支持多用户隔离）
-        self._restore_recent_conversation(user_id=current_uid, user_name=current_user_name)
+        # ── 跨渠道身份合并：解析主身份与全部账号 ──
+        canonical_uid = current_uid
+        uid_set = [current_uid]
+        if self.identity:
+            try:
+                canonical_uid = self.identity.person_of(current_uid)
+                uid_set = self.identity.uid_set(canonical_uid)
+            except Exception:
+                pass
+        # 已绑定同一人时，在提示词里明确告知，避免 AI 把两个账号当成两个人
+        prompt_user_name = current_user_name
+        if canonical_uid != current_uid:
+            prompt_user_name = f"{current_user_name}（与另一账号是同一人，共享记忆）"
+
+        # 延迟恢复对话上下文（按主身份合并所有渠道的历史）
+        self._restore_recent_conversation(
+            user_id=canonical_uid, user_name=current_user_name, uid_set=uid_set)
+
+        # 让工具也能按同一身份范围查记忆（如按日期回忆）
+        try:
+            from engine.tools import set_memory_scope
+            set_memory_scope(uid_set)
+        except Exception:
+            pass
 
         # ── 视觉触发：用户提到视觉相关话题时，实时拉取摄像头 ──
         _vision_keywords = ("看见", "看到", "摄像头", "视觉", "眼前", "画面",
@@ -575,7 +640,7 @@ class ConsciousnessAgent:
                 summary_k=MEMORY_SUMMARY_K,
                 outline_k=MEMORY_OUTLINE_K,
                 detail_k=MEMORY_DETAIL_K,
-                user_id=current_uid,
+                user_id=uid_set,
             )
             memory_context = self.memory.format_for_prompt(search_results)
 
@@ -591,8 +656,8 @@ class ConsciousnessAgent:
 
         # 用户画像上下文（游客模式下屏蔽，按 user_id 加载）
         if not is_guest and self.profile:
-            # 动态切换画像的 user_id
-            self.profile.user_id = current_uid
+            # 动态切换画像的 user_id（统一用主身份，跨渠道共用一份画像）
+            self.profile.user_id = canonical_uid
             user_profile_text = self.profile.format_for_prompt()
             if user_profile_text:
                 profile_context = profile_context + "\n\n" + user_profile_text if profile_context else user_profile_text
@@ -617,6 +682,28 @@ class ConsciousnessAgent:
         if is_guest and self.auth:
             guest_notice = self.auth.guest_system_prompt()
             profile_context = (guest_notice + "\n\n" + profile_context).strip()
+
+        # ── 渠道场景：让角色知道自己此刻在用什么软件聊天 ──
+        scene = CHANNEL_SCENE.get(channel)
+        if scene:
+            scene_text = f"【你此刻的聊天场景】\n{scene}"
+            cap = CHANNEL_CAPS.get(channel)
+            if cap:
+                voice_on = False
+                try:
+                    from desktop.config import load_config as _lc_scene
+                    _scene_cfg = _lc_scene() or {}
+                    _voice_key = ("wecom_voice_enable" if channel == "wecom"
+                                  else "qq_voice_enable")
+                    voice_on = bool(_scene_cfg.get(_voice_key))
+                except Exception:
+                    pass
+                scene_text += cap.format(voice="、语音" if voice_on else "")
+            scene_text += (
+                "\n（这是你真实的聊天场景，自然地按这个软件的方式说话，"
+                "不必向对方解释。）"
+            )
+            profile_context = (scene_text + "\n\n" + profile_context).strip()
 
         # 渠道能力提示（QQ 小黄脸 / 回复长度），只在该渠道注入
         if channel == "qq":
@@ -664,7 +751,8 @@ class ConsciousnessAgent:
         reasoning = self._reason(
             user_input, emotion, memory_context, task_type,
             profile_context, current_uid=current_uid,
-            current_user_name=current_user_name,
+            history_uid=canonical_uid, uid_scope=uid_set,
+            current_user_name=prompt_user_name,
             thinking_mode=thinking_mode,
             complexity=perception_complexity,
             group_context=extra_context,
@@ -710,7 +798,7 @@ class ConsciousnessAgent:
             _need_recent_content = any(
                 kw in user_input.lower() for kw in _content_transfer_keywords
             )
-            _cur_history = self._get_history(current_uid)
+            _cur_history = self._get_history(canonical_uid)
             if _need_recent_content and _cur_history:
                 # 取最近 1-2 条 AI 回复，作为要操作的内容
                 recent_ai_msgs = [
@@ -965,8 +1053,9 @@ class ConsciousnessAgent:
                     reasoning.get("response_tone", self.personality.speech_style),
                     tool_result_section,
                     profile_context=profile_context,
-                    current_user_name=current_user_name,
+                    current_user_name=prompt_user_name,
                     current_user_id=current_uid,
+                    history_uid=canonical_uid,
                     news_section=news_section,
                 )
             except Exception as e:
@@ -1052,7 +1141,7 @@ class ConsciousnessAgent:
         # ⑦ 后台更新用户画像（不阻塞主流程）
         if self.profile and not is_guest:
             try:
-                self.profile.user_id = current_uid  # 确保操作正确的用户画像
+                self.profile.user_id = canonical_uid  # 确保操作正确的用户画像
                 existing = self.profile.format_for_prompt()
                 self.profile.extract_traits_from_interaction(
                     user_input, self.b.llm, existing
@@ -1089,11 +1178,14 @@ class ConsciousnessAgent:
         history_input = user_input
         if attachment_path:
             history_input = f"{user_input}\n（附件：{attachment_path}）".strip()
-        self.append_turn_to_history(history_input, response, uid=current_uid)
+        self.append_turn_to_history(history_input, response,
+                                    uid=canonical_uid, user_name=current_user_name)
 
         # 记录到 interactions 表（启动恢复用）
         try:
-            self.memory.store.log_interaction(history_input, response, user_id=current_uid)
+            self.memory.store.log_interaction(
+                history_input, response,
+                user_id=current_uid, user_name=current_user_name)
         except Exception:
             pass
 
@@ -1387,6 +1479,7 @@ class ConsciousnessAgent:
 
     def _reason(self, user_input, emotion, memory_context, task_type,
                 profile_context: str = "", current_uid: str = "default",
+                history_uid: str = "", uid_scope=None,
                 current_user_name: str = "用户",
                 thinking_mode: str = "auto", complexity: str = "complex",
                 group_context: str = "") -> Dict:
@@ -1410,7 +1503,7 @@ class ConsciousnessAgent:
                 recent_memories = self.memory.store.get_recent(
                     top_k=6,
                     level=MemoryLevel.SUMMARY,
-                    user_id=current_uid
+                    user_id=uid_scope or current_uid
                 )
                 if recent_memories:
                     lines = []
@@ -1425,12 +1518,13 @@ class ConsciousnessAgent:
                 pass
 
         # 追加最近几轮原始对话（帮助理解指代和判断任务连续性）
-        _reason_history = self._get_history(current_uid)
+        _reason_history = self._get_history(history_uid or current_uid)
         if _reason_history:
             recent_conv = _reason_history[-6:]
             conv_lines = [f"（注：[我主动发送的消息]和[我主动分享的图片]是你之前主动发给{current_user_name}的，不是{current_user_name}发的；方括号内是过去对话发生的时间，不是现在）"]
             for m in recent_conv:
-                role = current_user_name if m["role"] == "user" else self.personality.name
+                role = ((m.get("user_name") or current_user_name)
+                        if m["role"] == "user" else self.personality.name)
                 conv_lines.append(f"{self._fmt_history_stamp(m)}{role}：{m['content'][:300]}")
             conv_text = "\n".join(conv_lines)
             if recent_context:
@@ -1439,7 +1533,7 @@ class ConsciousnessAgent:
                 recent_context = f"【最近对话（帮助你理解上下文指代和任务连续性）】\n{conv_text}\n"
 
         # 时间差感知：重启后注入"距离上次聊天已过 X 小时"的语境
-        time_gap = self._format_time_gap(user_id=current_uid)
+        time_gap = self._format_time_gap(user_id=uid_scope or current_uid)
 
         prompt = REASONING_PROMPT.format(
             name=self.personality.name,
@@ -1500,17 +1594,19 @@ class ConsciousnessAgent:
         profile_context: str = "",
         current_user_name: str = "用户",
         current_user_id: str = "",
+        history_uid: str = "",
         news_section: str = "",
     ) -> str:
-        # 使用完整对话历史（最多 HISTORY_SEND_LIMIT 条，按用户隔离）
-        _gen_uid = current_user_id or "default"
+        # 使用完整对话历史（最多 HISTORY_SEND_LIMIT 条，按主身份合并）
+        _gen_uid = history_uid or current_user_id or "default"
         _gen_history = self._get_history(_gen_uid)
         history_section = ""
         if _gen_history:
             recent = _gen_history[-HISTORY_SEND_LIMIT:]
             lines = [f"（注：[我主动发送的消息]和[我主动分享的图片]是你之前主动发给{current_user_name}的，不是{current_user_name}发的；方括号内是过去对话发生的时间，不是现在）"]
             for m in recent:
-                role = current_user_name if m["role"] == "user" else self.personality.name
+                role = ((m.get("user_name") or current_user_name)
+                        if m["role"] == "user" else self.personality.name)
                 lines.append(f"{self._fmt_history_stamp(m)}{role}：{m['content']}")
             history_section = "【对话历史（最近{}轮）】\n{}\n".format(
                 len(recent) // 2,
@@ -1590,10 +1686,14 @@ class ConsciousnessAgent:
         try:
             current_uid = (self.auth.user_id if self.auth and self.auth.is_verified()
                            else "default")
+            uid_scope = current_uid
+            if self.identity:
+                uid_scope = self.identity.uid_set(
+                    self.identity.person_of(current_uid))
             recent = self.memory.hierarchical_search(
                 "未完成 待办 之后 下次 改天",
                 summary_k=3, outline_k=2, detail_k=1,
-                user_id=current_uid
+                user_id=uid_scope
             )
             mem_text = self.memory.format_for_prompt(recent)
             if mem_text and len(mem_text) > 20:

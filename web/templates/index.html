@@ -60,6 +60,10 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
         定时任务
       </a>
+      <a href="#" class="nav-item" onclick="showBindPanel();return false;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.35.38.65.68.88"/></svg>
+        设置
+      </a>
     </nav>
 
     <!-- Starred / Recent -->
@@ -160,6 +164,29 @@
       <button class="btn-close" onclick="hideTimedTasks()">&times;</button>
     </div>
     <div class="modal-body" id="timedBody"></div>
+  </div>
+</div>
+
+<!-- 账号绑定面板 -->
+<div id="bindPanel" class="modal-overlay" style="display:none" onclick="closeBindPanel(event)">
+  <div class="modal-panel" onclick="event.stopPropagation()">
+    <div class="modal-header">
+      <h3>设置</h3>
+      <button class="btn-close" onclick="hideBindPanel()">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="chat-section-header" style="padding:0 0 6px"><span>账号绑定</span></div>
+      <p class="timed-hint" style="margin:0 0 12px">
+        把 QQ / 企业微信 / 飞书 账号绑定到当前角色后，这些账号和网页账号会共享记忆、对话历史和用户画像。
+      </p>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+        <button id="bindCodeBtn" onclick="generateBindCode()" style="padding:8px 14px;border:none;border-radius:8px;background:#1a1a1a;color:#fff;cursor:pointer">生成绑定码</button>
+        <span id="bindCode" style="font-size:1.5rem;font-weight:600;letter-spacing:4px"></span>
+      </div>
+      <div id="bindHint" class="timed-hint"></div>
+      <div class="chat-section-header" style="padding:14px 0 6px"><span>已绑定账号</span></div>
+      <div id="bindList"></div>
+    </div>
   </div>
 </div>
 

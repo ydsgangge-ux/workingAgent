@@ -580,6 +580,93 @@ function renderTimedList(list) {
   });
 }
 
+/* ── 账号绑定 ── */
+
+function showBindPanel() {
+  document.getElementById('bindPanel').style.display = 'flex';
+  loadBindings();
+}
+
+function hideBindPanel() {
+  document.getElementById('bindPanel').style.display = 'none';
+}
+
+function closeBindPanel(e) {
+  if (e.target === e.currentTarget) hideBindPanel();
+}
+
+function loadBindings() {
+  fetch('/api/identity/links', { credentials: 'same-origin' })
+    .then(r => r.json())
+    .then(d => {
+      if (!d.ok) return;
+      renderBindings(d.links || []);
+    })
+    .catch(() => {});
+}
+
+function renderBindings(links) {
+  const box = document.getElementById('bindList');
+  box.innerHTML = '';
+  if (!links.length) {
+    box.innerHTML = '<p class="timed-hint">还没有绑定任何账号</p>';
+    return;
+  }
+  links.forEach(l => {
+    const item = document.createElement('div');
+    item.className = 'timed-item';
+    const info = document.createElement('div');
+    info.className = 'timed-item-content';
+    const name = l.display_name || l.external_id;
+    info.textContent = `【${l.channel_label}】${name}`;
+    const btn = document.createElement('button');
+    btn.textContent = '解绑';
+    btn.style.cssText = 'border:none;background:none;color:#f53f3f;cursor:pointer;font-size:.8rem';
+    btn.onclick = () => unbindAccount(l.external_id);
+    item.appendChild(info);
+    item.appendChild(btn);
+    box.appendChild(item);
+  });
+}
+
+function generateBindCode() {
+  const btn = document.getElementById('bindCodeBtn');
+  btn.disabled = true;
+  fetch('/api/identity/code', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+  })
+    .then(r => r.json())
+    .then(d => {
+      btn.disabled = false;
+      if (!d.ok) {
+        document.getElementById('bindHint').textContent = d.error || '生成失败';
+        return;
+      }
+      document.getElementById('bindCode').textContent = d.code;
+      document.getElementById('bindHint').textContent =
+        `5 分钟内有效：在 QQ / 企业微信 / 飞书私聊里直接发送这 6 位数字，或发送“绑定 ${d.code}”`;
+    })
+    .catch(() => { btn.disabled = false; });
+}
+
+function unbindAccount(externalId) {
+  if (!confirm('解绑后该账号的记忆不再与主账号合并，确定？')) return;
+  fetch('/api/identity/unlink', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ external_id: externalId }),
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (!d.ok) alert(d.message || d.error || '解绑失败');
+      loadBindings();
+    })
+    .catch(() => {});
+}
+
 /* ── Image Viewer ── */
 
 function closeImageViewer() {

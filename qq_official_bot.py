@@ -254,6 +254,19 @@ class QQOfficialBot:
                 await self._send_text(route, target, msg_id, tip)
                 return
 
+        # 账号绑定 / 解绑指令：拦截后直接回复
+        if user_openid and content:
+            try:
+                from engine.identity import handle_bind_command
+                tip = handle_bind_command(
+                    getattr(self._agent, "identity", None), content,
+                    f"qqoff_{user_openid}", "qqoff", f"QQ_{user_openid[:6]}")
+                if tip:
+                    await self._send_text(route, target, msg_id, tip)
+                    return
+            except Exception as e:
+                print(f"[QQOfficial] 绑定指令处理失败: {e}")
+
         # 调 A 层
         try:
             def _work():
@@ -266,6 +279,7 @@ class QQOfficialBot:
                         agent_text,
                         override_uid=f"qqoff_{user_openid}",
                         override_uname=f"QQ_{user_openid[:6]}",
+                        channel="qqoff",
                     )
             result = await asyncio.to_thread(_work)
             reply = (result.get("response") or result.get("reply")

@@ -2765,6 +2765,7 @@ def search_memories_by_date(
             start_date=start_date,
             end_date=end_date,
             level=mem_level,
+            user_id=get_memory_scope(),
             top_k=top_k,
         )
 
@@ -2794,6 +2795,19 @@ def search_memories_by_date(
 # 全局引用：外部注入 MemoryStore 实例
 _memory_store_ref = None
 _bridge_ref = None
+
+# 当前对话的身份范围（主身份 + 已绑定的外部账号），按线程隔离
+_scope_local = threading.local()
+
+
+def set_memory_scope(uids):
+    """由 agent 每轮对话调用，限定记忆类工具的检索范围"""
+    _scope_local.uids = list(uids) if uids else None
+
+
+def get_memory_scope():
+    """获取当前线程的身份范围；未设置时返回 None（不限定）"""
+    return getattr(_scope_local, "uids", None)
 
 
 def set_memory_store(store):
