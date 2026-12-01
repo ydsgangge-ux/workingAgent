@@ -17,6 +17,26 @@ from typing import Dict, List, Optional, Any
 from dataclasses import dataclass, field
 
 
+# 固定提取规则（放 system，跨轮可缓存）
+PROFILE_EXTRACT_RULES = """请从对话中提取用户的性格特征、兴趣爱好、行为习惯、价值观等信息。
+请以 JSON 格式输出发现的新特征（没有则返回空列表）：
+{
+  "traits": [
+    {
+      "name": "特征描述（10字以内，如：喜欢AGI研究、说话简洁直接）",
+      "category": "interest/style/value/habit/emotion之一",
+      "example": "支撑这个判断的原文片段（20字以内）",
+      "confidence_boost": 0.1到0.3之间（这条证据的置信度贡献）
+    }
+  ]
+}
+
+重要：
+- 只提取有明确证据支撑的特征，不要猜测
+- 一次最多提取3个特征
+- 只输出JSON"""
+
+
 # ══════════════════════════════════════════════
 # 数据结构
 # ══════════════════════════════════════════════
@@ -250,7 +270,8 @@ class UserProfileManager:
     # ── LLM 提取特征（从对话中自动更新画像）────
 
     def extract_traits_from_interaction(
-        self, user_input: str, llm_client, existing_summary: str = ""
+        self, user_input: str, llm_client, existing_summary: str = "",
+        system: str = ""
     ):
         """
         让 LLM 从当前对话中提取用户特征，更新画像
@@ -259,32 +280,17 @@ class UserProfileManager:
         if not llm_client:
             return
 
-        prompt = f"""从以下对话中提取用户的性格特征、兴趣爱好、行为习惯、价值观等信息。
-
-用户说的话："{user_input}"
-
-已知用户特征（供参考，不要重复）：
-{existing_summary[:300] if existing_summary else "暂无"}
-
-请以 JSON 格式输出发现的新特征（没有则返回空列表）：
-{{
-  "traits": [
-    {{
-      "name": "特征描述（10字以内，如：喜欢AGI研究、说话简洁直接）",
-      "category": "interest/style/value/habit/emotion之一",
-      "example": "支撑这个判断的原文片段（20字以内）",
-      "confidence_boost": 0.1到0.3之间（这条证据的置信度贡献）
-    }}
-  ]
-}}
-
-重要：
-- 只提取有明确证据支撑的特征，不要猜测
-- 一次最多提取3个特征
-- 只输出JSON"""
+        # 固定说明放 system（可缓存），只有用户原话和已知特征放 prompt
+        prompt = (
+            f"用户说的话：\"{user_input}\"\n\n"
+            f"已知用户特征（供参考，不要重复）：\n"
+            f"{existing_summary[:300] if existing_summary else '暂无'}"
+        )
 
         try:
-            raw = llm_client.generate(prompt, max_tokens=300, temperature=0.3)
+            raw = llm_client.generate(
+                prompt, max_tokens=300, temperature=0.3,
+                system=system or PROFILE_EXTRACT_RULES)
             import re
             m = re.search(r'\{[\s\S]*\}', raw)
             if not m:

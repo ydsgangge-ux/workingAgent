@@ -44,7 +44,26 @@ class OpenAICompatClient:
                      "Authorization": f"Bearer {self.api_key}"}
         )
         with urllib.request.urlopen(req, timeout=90) as r:
-            return json.loads(r.read())
+            data = json.loads(r.read())
+            OpenAICompatClient._log_cache_usage(data)
+            return data
+
+    @staticmethod
+    def _log_cache_usage(data: Dict):
+        """打印上下文缓存命中情况（DeepSeek 等厂商会在 usage 里返回）"""
+        try:
+            usage = (data or {}).get("usage") or {}
+            hit = usage.get("prompt_cache_hit_tokens")
+            miss = usage.get("prompt_cache_miss_tokens")
+            if hit is None and miss is None:
+                return
+            hit = int(hit or 0)
+            miss = int(miss or 0)
+            total = hit + miss
+            pct = (hit * 100 // total) if total else 0
+            print(f"[LLM·缓存] 命中 {hit} / 未命中 {miss}（{pct}%）")
+        except Exception:
+            pass
 
     # ── 思考参数被拒绝时的判定 ─────────────────────────────────────
     @staticmethod
@@ -336,6 +355,9 @@ class GeminiClient:
         contents = []
         if messages:
             for m in messages:
+                # system 单独走 systemInstruction，不能混进对话内容
+                if m.get("role") == "system":
+                    continue
                 role = "user" if m["role"] == "user" else "model"
                 contents.append({"role": role,
                                   "parts": [{"text": m["content"]}]})
@@ -360,7 +382,7 @@ class GeminiClient:
             "contents": contents,
             "generationConfig": gen_config
         }
-        if system and not messages:
+        if system:
             body["systemInstruction"] = {"parts": [{"text": system}]}
 
         url = (f"{self.BASE_URL}/{self.model}:generateContent"

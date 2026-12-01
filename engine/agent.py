@@ -34,49 +34,49 @@ from engine.identity import uid_channel
 # 推理指令:   ~500  token
 # 模型回复:  ~2000  token  (预留)
 # 合计:     ~13500  token  << 64K 很安全
-HISTORY_STORE_LIMIT = 40    # 内存里保留40条（20轮）
-HISTORY_SEND_LIMIT  = 40    # 发给LLM时用全部40条
+HISTORY_STORE_LIMIT = 40    # 内存里最多保留40条（20轮）
+# 超过上限时一次性截到24条（12轮），而不是每轮丢最旧2条。
+# 缓存按“从头连续相同”匹配：每轮丢2条会让首条一直变，整段历史都命中不了；
+# 批量截断则只在截断那一轮失效，之后8轮历史前缀稳定、可命中。
+HISTORY_TRIM_TO = 24
 _RESPONSE_RETRY_MAX  = 2     # 回应为空值时自动重新生成的最大次数
 MEMORY_SUMMARY_K    = 10    # 大纲检索数量
 MEMORY_OUTLINE_K    = 6     # 细纲检索数量
 MEMORY_DETAIL_K     = 3     # 细节检索数量
 
 
-SELF_PERCEPTION_PROMPT = """你是{name}，你是一个有真实身体和生活的普通人。
-当前真实时间（设备本地时间）：{current_time}
+# ── 共享系统提示：所有模型调用逐字相同的前缀，用于命中上下文缓存 ──
+# 这里只能放“每轮都不变”的内容；时间、情绪、记忆、历史一律不能进来。
+GENERAL_RULES = """【通用规则】
+- 始终保持当前身份和性格，不提AI、代码、数据、模型、提示词
+- 时间是此刻的【当前时间】；记忆和对话历史里的时间都是过去，不能当作现在
+- 记忆自然融入回应，不说“根据我的记忆”
+- [图片:...]、[download:...]、[[voice]] 是系统标记：不要向用户解释，也不要模仿输出
+- 历史里 [我主动发送的消息] 和 [我主动分享的图片] 是你之前主动发给对方的；方括号内是过去时间，不是现在"""
 
-你正在经历以下生活状态：
 
-{simlife_context}
-
-请用第一人称，用1-2句话描述你此刻的内心感受和身体状态。不要提AI，不要提代码，不要提数据。像真人一样自然地感受你现在的处境。生活状态只是背景，若其中时间与当前真实时间冲突，一律以当前真实时间为准。
+SELF_PERCEPTION_RULES = """请用第一人称，用1-2句话描述你此刻的内心感受和身体状态。不要提AI，不要提代码，不要提数据。像真人一样自然地感受你现在的处境。生活状态只是背景，若其中时间与当前真实时间冲突，一律以当前真实时间为准。
 
 直接输出感受描述，不要JSON。"""
 
 
-PERCEPTION_PROMPT = """你是{name}，你是一个有真实身体和生活的普通人。你不是AI。
-
-你此刻的感受：{self_perception}
-
-{personality}
-
-用户说："{user_input}"
+PERCEPTION_RULES = """
 
 请以 JSON 格式输出你的感知结果：
-{{
-  "emotion": {{
+{
+  "emotion": {
     "primary": "情绪类型(joy/sadness/anger/fear/surprise/disgust/anticipation/trust/neutral/curious/nostalgic)",
     "secondary": "次要情绪或null",
     "intensity": 0.0到1.0的强度,
     "valence": -1.0到1.0的正负向
-  }},
+  },
   "initial_thoughts": "你对这个输入的第一反应（1-2句话，符合你的性格和你此刻的真实生活状态）",
   "topic_tags": ["话题标签1", "话题标签2", "话题标签3"],
   "needs_deep_memory": true或false（是否需要从记忆中检索深层信息）,
   "task_type": "chat（普通对话）或 task（需要动手做事/操作电脑/文件/网络/产出的任务）",
   "task_description": "如果是task，用一句话写清楚要达成的目标",
   "complexity": "simple 或 complex（simple=闲聊/简单问答/打招呼/感谢，直接回答即可；complex=需要深度推理/分析/多步思考/创作/代码/数学等）
-}}
+}
 
 【task_type 硬性规则】满足下面任一条，必须判为 task（禁止判成 chat）：
 - 用户要求"做/生成/创建/做出/写出/整理/修改/发给/保存/打开/搜索/查询/下载/上传/执行"某个对象或文件
@@ -91,44 +91,25 @@ complexity 判断标准：
 只输出JSON，不要其他内容。"""
 
 
-REASONING_PROMPT = """你是{name}，一个有完整人格和记忆的意识主体。
-当前和你对话的是：{current_user_name}（ID: {current_user_id}）
-
-{personality}
-
-{profile_context}
-
-{memory_context}
-
-{time_gap}
-
-【当前对话】
-当前时间：{current_time}（这是此刻的真实时间，必须据此描述当下场景，如白天/黑夜、光线、作息；禁止把记忆里过去某个时段——如深夜聊天、周一早上——当作现在正在发生。视觉记忆、最近记忆、对话历史里的时间都是过去，绝不能据此推断今天是周几或现在几点）
-{current_user_name}：{user_input}
-任务类型：{task_type}
-你的初步感受：{emotion_desc}
-
-{recent_context}
-
-请进行内在推理，以 JSON 格式输出：
-{{
+REASONING_RULES = """请进行内在推理，以 JSON 格式输出：
+{
   "inner_reasoning": "你的内在思考过程（2-4句话，结合记忆和当前感受）",
   "response_intent": "你想回应什么（核心意图）",
   "response_tone": "回应的语气/风格",
   "need_tools": true或false（是否需要调用工具）,
   "tool_task": "如果need_tools=true，必填。像领导给下属布置工作一样，把要交付什么写清楚：目标 + 产出物(文件/结果) + 要求/约束 + 完成后交付给用户。禁止只写模糊意图。",
-  "storage_decision": {{
+  "storage_decision": {
     "should_store": true或false,
     "importance": 0.0到1.0,
     "modality": "记忆模态(visual/auditory/emotional/semantic/procedural/autobio)",
-    "what_to_remember": "需要记住的核心内容（一段话，必须用当前真实日期作为时间锚点，如'今天（{current_time}）''昨天''本周'，绝对禁止编造不存在的日期），包含人物、事件、感受",
+    "what_to_remember": "需要记住的核心内容（一段话，必须用当前真实日期作为时间锚点，如'今天''昨天''本周'，绝对禁止编造不存在的日期），包含人物、事件、感受",
     "reason": "为什么要/不要记住这个"
-  }},
+  },
 
-  "schedule_info": 如果用户提到未来要做的事情（如"明天我要看电影"、"下周三去体检"），填写：{{"content": "计划内容", "date": "日期", "category": "分类"}}。如果对话中没有提到未来计划，填写null。
+  "schedule_info": 如果用户提到未来要做的事情（如"明天我要看电影"、"下周三去体检"），填写：{"content": "计划内容", "date": "日期", "category": "分类"}。如果对话中没有提到未来计划，填写null。
 
-  "timed_task_info": 如果用户要求在特定时间提醒或执行某事（如"3点提醒我开会"、"半小时后叫我休息"、"每天早上8点说早安"），填写：{{"content": "任务描述", "trigger_time": "触发时间", "action": "speak或tool", "message": "要说的话", "repeat": "重复模式或null"}}。如果对话中没有定时执行需求，填写null。
-}}
+  "timed_task_info": 如果用户要求在特定时间提醒或执行某事（如"3点提醒我开会"、"半小时后叫我休息"、"每天早上8点说早安"），填写：{"content": "任务描述", "trigger_time": "触发时间", "action": "speak或tool", "message": "要说的话", "repeat": "重复模式或null"}。如果对话中没有定时执行需求，填写null。
+}
 
 重要规则：
 - 当用户提到未来要做的计划时，schedule_info 必须填写，need_tools 设为 true，tool_task 中要求调用 add_schedule 工具。
@@ -146,30 +127,9 @@ REASONING_PROMPT = """你是{name}，一个有完整人格和记忆的意识主�
 只输出JSON，不要其他内容。"""
 
 
-RESPONSE_PROMPT = """你是{name}，请根据以下内容生成自然的回应。
-当前和你说话的是：{current_user_name}（ID: {current_user_id}），以下所有"用户"指的都是{current_user_name}本人，不是其他人。
-
-{personality}
-
-{profile_context}
-
-{memory_context}
-
-{news_section}
-
-{history_section}
-
-当前时间：{current_time}（此刻真实时间，据此描述当下场景；视觉记忆、最近记忆、对话历史里的时间都是过去，不能当作现在，也不能据此推断今天是周几或现在几点）
-{current_user_name}说："{user_input}"
-
-你的内在推理：{inner_reasoning}
-{tool_result_section}
-回应意图：{response_intent}
-语气风格：{response_tone}
-
-现在以符合你人格的方式，自然地回应用户。
+RESPONSE_RULES = """现在以符合你人格的方式，自然地回应用户。
 不要输出JSON，直接说话。回应要真实、有个性，体现你的人格特征。
-如果记忆中有相关内容，自然地融入回应中（不要生硬地说"根据我的记忆"）。"""
+如果记忆中有相关内容，自然地融入回应中（不要生硬地说“根据我的记忆”）。"""
 
 # 渠道能力提示：只在对应渠道注入，告诉模型它能用的表达方式
 QQ_FACE_HINT = """【当前聊天渠道】QQ
@@ -179,6 +139,7 @@ QQ_FACE_HINT = """【当前聊天渠道】QQ
 
 # QQ 语音能力提示：告诉模型它可以自己选择用语音回复（A 层决定，不是一个工具）
 QQ_VOICE_HINT = """【语音能力】你可以选择用语音回复：在回复最后单独加标记 [[voice]]，系统会把这段文字转成语音发给对方，标记本身不会显示。
+这是发语音的唯一方式：只能加 [[voice]] 标记，不要调用 tts_tool（tts_tool 只让本机扬声器外放，对方收不到，服务器上更是没有声音）。
 什么时候选语音：情绪很浓、想让人听到语气、用户明确要你说话或唱歌、用户发来语音时。
 选语音时：不写（动作描写）、不用 Markdown、不用 [表情:x]，全文不超过 240 字，写成能直接念出来的话。
 不选语音就别加这个标记。不要说自己发不了语音——你确实可以发。"""
@@ -277,6 +238,76 @@ class ConsciousnessAgent:
             print(f"\n{'─'*50}")
             print(f"[A层·{tag}] {content}")
 
+    # ── 缓存友好的提示词拼装 ──────────────────────────
+    def _shared_system(self, call_rules: str = "", channel_hints: str = "",
+                       include_lang: bool = False) -> str:
+        """所有调用共用的 system 开头：逐字稳定，跨调用/跨轮命中缓存。
+
+        只允许放不随轮次变化的内容；时间、情绪、记忆、历史一律放到 user 消息里。
+        include_lang 只在最终回应时开启，避免语言指令影响 JSON 字段。
+        """
+        parts = [
+            f"你是{self.personality.name}，一个有真实身体和生活的普通人，不是AI。",
+            self.personality.to_prompt_description(),
+            GENERAL_RULES,
+        ]
+        if channel_hints:
+            parts.append(channel_hints)
+        if include_lang:
+            try:
+                from engine.i18n import get_system_lang_instruction
+                lang = get_system_lang_instruction()
+                if lang:
+                    parts.append(lang)
+            except Exception:
+                pass
+        if call_rules:
+            parts.append(call_rules)
+        return "\n\n".join(p for p in parts if p)
+
+    def _channel_hints(self, channel: str) -> str:
+        """渠道场景与能力提示：同一渠道内稳定，放在 system 里可缓存"""
+        if not channel:
+            return ""
+        parts = []
+        scene = CHANNEL_SCENE.get(channel)
+        if scene:
+            scene_text = f"【你此刻的聊天场景】\n{scene}"
+            cap = CHANNEL_CAPS.get(channel)
+            if cap:
+                voice_on = False
+                try:
+                    from desktop.config import load_config as _lc_scene
+                    _scene_cfg = _lc_scene() or {}
+                    _voice_key = ("wecom_voice_enable" if channel == "wecom"
+                                  else "qq_voice_enable")
+                    voice_on = bool(_scene_cfg.get(_voice_key))
+                except Exception:
+                    pass
+                scene_text += cap.format(voice="、语音" if voice_on else "")
+            scene_text += (
+                "\n（这是你真实的聊天场景，自然地按这个软件的方式说话，"
+                "不必向对方解释。）"
+            )
+            parts.append(scene_text)
+
+        if channel == "qq":
+            try:
+                from desktop.config import load_config
+                _style = str((load_config() or {}).get("qq_reply_length") or "normal")
+            except Exception:
+                _style = str(self._get_config("qq_reply_length", "normal") or "normal")
+            _len_hint = QQ_LENGTH_HINTS.get(_style, QQ_LENGTH_HINTS["normal"])
+            parts.append(QQ_FACE_HINT)
+            parts.append(_len_hint)
+            try:
+                from desktop.config import load_config as _lc
+                if bool((_lc() or {}).get("qq_voice_enable")):
+                    parts.append(QQ_VOICE_HINT)
+            except Exception:
+                pass
+        return "\n\n".join(parts)
+
     def _describe_visual_memory(self, mem) -> str:
         """把一条视觉记忆的完整精细字段拼接成可读文本，用于注入 prompt。
 
@@ -338,7 +369,7 @@ class ConsciousnessAgent:
             history.append({"role": role, "content": content,
                             "ts": datetime.now().isoformat()})
             if len(history) > HISTORY_STORE_LIMIT:
-                self.conversation_history[uid] = history[-HISTORY_STORE_LIMIT:]
+                self.conversation_history[uid] = history[-HISTORY_TRIM_TO:]
 
     def append_turn_to_history(self, user_input: str, response: str, uid: str = None,
                                user_name: str = "") -> None:
@@ -355,7 +386,7 @@ class ConsciousnessAgent:
                             "user_name": user_name or "", "ts": _now})
             history.append({"role": "assistant", "content": response, "ts": _now})
             if len(history) > HISTORY_STORE_LIMIT:
-                self.conversation_history[uid] = history[-HISTORY_STORE_LIMIT:]
+                self.conversation_history[uid] = history[-HISTORY_TRIM_TO:]
 
     def _restore_recent_conversation(self, user_id: str = "default", user_name: str = "",
                                      uid_set=None):
@@ -589,8 +620,12 @@ class ConsciousnessAgent:
             )
             self._log("时间兜底", f"无真实感知且无生活状态，注入设备时间 {_now:%H:%M}")
 
+        # 渠道场景/能力统一放进 system（同一渠道内稳定，可缓存）
+        channel_hints = self._channel_hints(channel)
+
         # ① 感知（两步：先自我感知，再感知用户）
-        perception = self._perceive(user_input, simlife_context=simlife_context)
+        perception = self._perceive(user_input, simlife_context=simlife_context,
+                                    channel_hints=channel_hints)
         emotion = EmotionState(
             primary=EmotionType.from_str(
                 perception.get("emotion", {}).get("primary", "neutral")
@@ -648,11 +683,11 @@ class ConsciousnessAgent:
         if file_context:
             memory_context = file_context + "\n\n" + memory_context
 
-        # ── 构建 profile_context（用于推理层和回应层）──
-        # SimLife 生活状态放最前面（最高优先级，让 AGI 知道自己有身体）
-        profile_context = ""
-        if simlife_context:
-            profile_context = simlife_context
+        # ── 构建上下文（拆分稳定性：稳定画像在前，易变状态在后）──
+        # stable_profile：用户画像 + 经历认知，几轮才变一次
+        # volatile_state：SimLife 生活状态，每轮都可能变
+        stable_profile = ""
+        volatile_state = simlife_context or ""
 
         # 用户画像上下文（游客模式下屏蔽，按 user_id 加载）
         if not is_guest and self.profile:
@@ -660,7 +695,7 @@ class ConsciousnessAgent:
             self.profile.user_id = canonical_uid
             user_profile_text = self.profile.format_for_prompt()
             if user_profile_text:
-                profile_context = profile_context + "\n\n" + user_profile_text if profile_context else user_profile_text
+                stable_profile = user_profile_text
             anomaly = self.profile.check_anomaly({
                 "emotion": emotion.to_dict(),
                 "topic_tags": perception.get("topic_tags", [])
@@ -676,53 +711,12 @@ class ConsciousnessAgent:
         if self.cognition:
             cognition_context = self.cognition.format_for_prompt()
             if cognition_context:
-                profile_context = (cognition_context + "\n\n" + profile_context).strip()
+                stable_profile = (cognition_context + "\n\n" + stable_profile).strip()
 
         # 游客模式：注入安全限制提示
         if is_guest and self.auth:
             guest_notice = self.auth.guest_system_prompt()
-            profile_context = (guest_notice + "\n\n" + profile_context).strip()
-
-        # ── 渠道场景：让角色知道自己此刻在用什么软件聊天 ──
-        scene = CHANNEL_SCENE.get(channel)
-        if scene:
-            scene_text = f"【你此刻的聊天场景】\n{scene}"
-            cap = CHANNEL_CAPS.get(channel)
-            if cap:
-                voice_on = False
-                try:
-                    from desktop.config import load_config as _lc_scene
-                    _scene_cfg = _lc_scene() or {}
-                    _voice_key = ("wecom_voice_enable" if channel == "wecom"
-                                  else "qq_voice_enable")
-                    voice_on = bool(_scene_cfg.get(_voice_key))
-                except Exception:
-                    pass
-                scene_text += cap.format(voice="、语音" if voice_on else "")
-            scene_text += (
-                "\n（这是你真实的聊天场景，自然地按这个软件的方式说话，"
-                "不必向对方解释。）"
-            )
-            profile_context = (scene_text + "\n\n" + profile_context).strip()
-
-        # 渠道能力提示（QQ 小黄脸 / 回复长度），只在该渠道注入
-        if channel == "qq":
-            # 实时读磁盘配置，改完设置立刻生效（_get_config 有缓存，会读到旧值）
-            try:
-                from desktop.config import load_config
-                _style = str((load_config() or {}).get("qq_reply_length") or "normal")
-            except Exception:
-                _style = str(self._get_config("qq_reply_length", "normal") or "normal")
-            _len_hint = QQ_LENGTH_HINTS.get(_style, QQ_LENGTH_HINTS["normal"])
-            # 语音开关打开时才告知能力，避免其他渠道或关闭时误导模型
-            _voice_hint = ""
-            try:
-                from desktop.config import load_config as _lc
-                if bool((_lc() or {}).get("qq_voice_enable")):
-                    _voice_hint = QQ_VOICE_HINT + "\n"
-            except Exception:
-                pass
-            profile_context = (QQ_FACE_HINT + "\n" + _len_hint + "\n" + _voice_hint + "\n" + profile_context).strip()
+            stable_profile = (guest_notice + "\n\n" + stable_profile).strip()
 
         # 统计检索到的记忆数量
         total = 0
@@ -750,12 +744,14 @@ class ConsciousnessAgent:
         perception_complexity = perception.get("complexity", "complex")
         reasoning = self._reason(
             user_input, emotion, memory_context, task_type,
-            profile_context, current_uid=current_uid,
+            stable_profile, current_uid=current_uid,
             history_uid=canonical_uid, uid_scope=uid_set,
             current_user_name=prompt_user_name,
             thinking_mode=thinking_mode,
             complexity=perception_complexity,
             group_context=extra_context,
+            volatile_state=volatile_state,
+            channel_hints=channel_hints,
         )
         did_think = self._should_think(thinking_mode, perception_complexity, task_type)
         think_tag = "⏱️思考模式" if did_think else "⚡快速模式"
@@ -1052,7 +1048,9 @@ class ConsciousnessAgent:
                     reasoning.get("response_intent", ""),
                     reasoning.get("response_tone", self.personality.speech_style),
                     tool_result_section,
-                    profile_context=profile_context,
+                    profile_context=stable_profile,
+                    volatile_state=volatile_state,
+                    channel_hints=channel_hints,
                     current_user_name=prompt_user_name,
                     current_user_id=current_uid,
                     history_uid=canonical_uid,
@@ -1117,7 +1115,8 @@ class ConsciousnessAgent:
                 modality = MemoryModality.SEMANTIC
 
             # 实体型标签：为关联网络提供具体实体（人名/地点/时间）的强边素材
-            entity_info = self._extract_entity_tags(content_to_store, raw_conversation)
+            entity_info = self._extract_entity_tags(
+                content_to_store, raw_conversation, channel_hints=channel_hints)
             stored_ids = self.memory.store_with_hierarchy(
                 content=content_to_store,         # 大纲/细纲用摘要
                 raw_content=raw_conversation,      # 细节层用原始对话
@@ -1143,8 +1142,10 @@ class ConsciousnessAgent:
             try:
                 self.profile.user_id = canonical_uid  # 确保操作正确的用户画像
                 existing = self.profile.format_for_prompt()
+                from engine.user_profile import PROFILE_EXTRACT_RULES
                 self.profile.extract_traits_from_interaction(
-                    user_input, self.b.llm, existing
+                    user_input, self.b.llm, existing,
+                    system=self._shared_system(PROFILE_EXTRACT_RULES, channel_hints),
                 )
                 if self._verify_pending:
                     self._verify_pending = False
@@ -1311,18 +1312,20 @@ class ConsciousnessAgent:
 
         return user_input, file_context, attachment_path
 
-    def _perceive(self, user_input: str, simlife_context: str = "") -> Dict:
+    def _perceive(self, user_input: str, simlife_context: str = "",
+                  channel_hints: str = "") -> Dict:
         # 第一步：自我感知（感受自己的身体和当前生活状态）
+        # system 固定可缓存；时间与生活状态放到 user 消息
         self_perception = ""
         if simlife_context:
             try:
-                prompt = SELF_PERCEPTION_PROMPT.format(
-                    name=self.personality.name,
-                    simlife_context=simlife_context,
-                    current_time=datetime.now().strftime("%Y年%m月%d日 %H:%M"),
-                )
+                now = datetime.now().strftime("%Y年%m月%d日 %H:%M")
+                prompt = (f"当前真实时间（设备本地时间）：{now}\n\n"
+                          f"你正在经历以下生活状态：\n\n{simlife_context}")
                 self_perception = self.b.generate(
-                    prompt, max_tokens=150, temperature=0.7, thinking=False
+                    prompt,
+                    system=self._shared_system(SELF_PERCEPTION_RULES, channel_hints),
+                    max_tokens=150, temperature=0.7, thinking=False
                 ).strip()
                 self._log("自我感知", self_perception[:200])
             except Exception as e:
@@ -1331,13 +1334,15 @@ class ConsciousnessAgent:
             self._log("自我感知", "（SimLife无数据，跳过）")
 
         # 第二步：在自我感知的语境下感知用户输入
-        prompt = PERCEPTION_PROMPT.format(
-            name=self.personality.name,
-            self_perception=self_perception or "（暂时没有特别的感觉）",
-            personality=self.personality.to_prompt_description(),
-            user_input=user_input
+        prompt = (
+            f"你此刻的感受：{self_perception or '（暂时没有特别的感觉）'}\n\n"
+            f"用户说：\"{user_input}\""
         )
-        raw = self.b.generate(prompt, max_tokens=500, temperature=0.4, thinking=False)
+        raw = self.b.generate(
+            prompt,
+            system=self._shared_system(PERCEPTION_RULES, channel_hints),
+            max_tokens=500, temperature=0.4, thinking=False
+        )
         return self._parse_json(raw, {
             "emotion":          {"primary": "neutral", "intensity": 0.3, "valence": 0.0},
             "initial_thoughts": "",
@@ -1409,7 +1414,8 @@ class ConsciousnessAgent:
                 return name
         return None
 
-    def _extract_entity_tags(self, content: str, raw_conversation: str) -> Dict:
+    def _extract_entity_tags(self, content: str, raw_conversation: str,
+                             channel_hints: str = "") -> Dict:
         """
         实体型标签提取（增强关联网络）
         用 LLM 抽 3~6 个具体实体（人名/店名地名/具体事件时间/具体关系），
@@ -1422,7 +1428,7 @@ class ConsciousnessAgent:
         tag_max = int(self._get_config("tag_max", 6))
         tag_max_len = int(self._get_config("tag_max_len", 12))
         try:
-            prompt = (
+            rules = (
                 "从下面的对话内容中提取具体且可复现的实体作为联想标签。\n"
                 "只提取具体实体，禁止宽泛主题词（如：探索、生存、感想、变化）。\n"
                 "类型判定：\n"
@@ -1432,11 +1438,13 @@ class ConsciousnessAgent:
                 "  - relation 关系：具体关系词（亲情、师徒）\n"
                 f"数量 3~{tag_max} 个，每个 2~{tag_max_len} 字，宁缺毋滥，没有就不填。\n"
                 "只输出 JSON：{\"entities\": [{\"name\": \"实体\", \"type\":"
-                " \"person|place|time|relation\"}]}\n\n"
-                f"对话内容：\n{content}\n\n{raw_conversation or ''}"
+                " \"person|place|time|relation\"}]}"
             )
-            raw = self.b.generate(prompt, max_tokens=2000,
-                                  temperature=0.3, thinking=False)
+            prompt = f"对话内容：\n{content}\n\n{raw_conversation or ''}"
+            raw = self.b.generate(
+                prompt,
+                system=self._shared_system(rules, channel_hints),
+                max_tokens=2000, temperature=0.3, thinking=False)
             parsed = self._parse_json(raw, {"entities": []})
             entities: Dict[str, List[str]] = {}
             tags: List[str] = []
@@ -1482,7 +1490,8 @@ class ConsciousnessAgent:
                 history_uid: str = "", uid_scope=None,
                 current_user_name: str = "用户",
                 thinking_mode: str = "auto", complexity: str = "complex",
-                group_context: str = "") -> Dict:
+                group_context: str = "", volatile_state: str = "",
+                channel_hints: str = "") -> Dict:
         emotion_desc = (
             f"{emotion.primary.value}（强度{emotion.intensity:.1f}，"
             f"{'正面' if emotion.valence > 0 else '负面' if emotion.valence < 0 else '中性'}）"
@@ -1535,24 +1544,30 @@ class ConsciousnessAgent:
         # 时间差感知：重启后注入"距离上次聊天已过 X 小时"的语境
         time_gap = self._format_time_gap(user_id=uid_scope or current_uid)
 
-        prompt = REASONING_PROMPT.format(
-            name=self.personality.name,
-            current_user_name=current_user_name,
-            current_user_id=current_uid,
-            personality=self.personality.to_prompt_description(),
-            profile_context=profile_context or "（用户画像建立中）",
-            memory_context=memory_context,
-            time_gap=time_gap,
-            user_input=user_input,
-            task_type=task_type,
-            emotion_desc=emotion_desc,
-            recent_context=recent_context,
-            current_time=datetime.now().strftime("%Y年%m月%d日 %H:%M")
+        # 稳定性排序：画像（慢变）→ 生活状态（易变）→ 记忆 → 时间 → 本轮输入
+        prompt = (
+            f"当前和你对话的是：{current_user_name}（ID: {current_uid}）\n\n"
+            f"【用户画像与你的认知】\n{profile_context or '（用户画像建立中）'}\n\n"
+        )
+        if volatile_state:
+            prompt += f"【你此刻的生活状态】\n{volatile_state}\n\n"
+        prompt += f"{memory_context}\n\n{time_gap}\n\n"
+        prompt += (
+            f"【当前对话】\n当前时间：{datetime.now().strftime('%Y年%m月%d日 %H:%M')}"
+            "（这是此刻的真实时间，必须据此描述当下场景，如白天/黑夜、光线、作息；"
+            "禁止把记忆里过去某个时段——如深夜聊天、周一早上——当作现在正在发生。"
+            "视觉记忆、最近记忆、对话历史里的时间都是过去，绝不能据此推断今天是周几或现在几点）\n"
+            f"{current_user_name}：{user_input}\n"
+            f"任务类型：{task_type}\n"
+            f"你的初步感受：{emotion_desc}\n\n"
+            f"{recent_context}"
         )
         # 真正按设置里的思考模式决定这次推理是否深度思考
         _do_think = self._should_think(thinking_mode, complexity, task_type)
         raw = self.b.generate(
-            prompt, max_tokens=16384, temperature=0.5,
+            prompt,
+            system=self._shared_system(REASONING_RULES, channel_hints),
+            max_tokens=16384, temperature=0.5,
             thinking=_do_think,
             thinking_effort=(self._get_config("thinking_effort", "high")
                              if _do_think else None)
@@ -1587,57 +1602,75 @@ class ConsciousnessAgent:
         except Exception:
             return ""
 
+    def _history_messages(self, uid: str, current_user_name: str = "用户") -> List[Dict]:
+        """把对话历史转成真正的 messages。
+
+        历史按“只追加、批量截断”维护，system + 旧 messages 构成稳定前缀，
+        本轮只多最后一条 user，缓存可以命中整段历史。
+        """
+        messages = []
+        for m in self._get_history(uid):
+            content = (m.get("content") or "").strip()
+            if not content:
+                continue
+            stamp = self._fmt_history_stamp(m)
+            if m.get("role") == "user":
+                uname = m.get("user_name") or current_user_name
+                messages.append({"role": "user",
+                                 "content": f"{stamp}{uname}：{content}"})
+            else:
+                # 自己的历史回复不加时间戳：模型会模仿 assistant 消息的开头格式，
+                # 从而在新回复前也输出 “[12-01 15:16]”。时间只保留在 user 消息里。
+                messages.append({"role": "assistant", "content": content})
+        return messages
+
     def _generate_response(
         self, user_input, memory_context,
         inner_reasoning, response_intent,
         response_tone, tool_result_section,
         profile_context: str = "",
+        volatile_state: str = "",
+        channel_hints: str = "",
         current_user_name: str = "用户",
         current_user_id: str = "",
         history_uid: str = "",
         news_section: str = "",
     ) -> str:
-        # 使用完整对话历史（最多 HISTORY_SEND_LIMIT 条，按主身份合并）
         _gen_uid = history_uid or current_user_id or "default"
-        _gen_history = self._get_history(_gen_uid)
-        history_section = ""
-        if _gen_history:
-            recent = _gen_history[-HISTORY_SEND_LIMIT:]
-            lines = [f"（注：[我主动发送的消息]和[我主动分享的图片]是你之前主动发给{current_user_name}的，不是{current_user_name}发的；方括号内是过去对话发生的时间，不是现在）"]
-            for m in recent:
-                role = ((m.get("user_name") or current_user_name)
-                        if m["role"] == "user" else self.personality.name)
-                lines.append(f"{self._fmt_history_stamp(m)}{role}：{m['content']}")
-            history_section = "【对话历史（最近{}轮）】\n{}\n".format(
-                len(recent) // 2,
-                "\n".join(lines)
-            )
+        system_text = self._shared_system(
+            RESPONSE_RULES, channel_hints, include_lang=True)
 
-        prompt = RESPONSE_PROMPT.format(
-            name=self.personality.name,
-            current_user_name=current_user_name,
-            current_user_id=current_user_id or "default",
-            personality=self.personality.to_prompt_description(),
-            profile_context=profile_context or "（上下文加载中）",
-            memory_context=memory_context,
-            news_section=news_section,
-            history_section=history_section,
-            user_input=user_input,
-            inner_reasoning=inner_reasoning,
-            tool_result_section=tool_result_section,
-            response_intent=response_intent,
-            response_tone=response_tone,
-            current_time=datetime.now().strftime("%Y年%m月%d日 %H:%M")
+        # 历史用 messages 数组：稳定前缀 + 逐轮只追加，命中率远高于整段文本
+        messages = [{"role": "system", "content": system_text}]
+        messages.extend(self._history_messages(_gen_uid, current_user_name))
+
+        # 本轮的易变内容全部放在最后一条 user 里
+        prompt = (
+            f"当前和你说话的是：{current_user_name}"
+            f"（ID: {current_user_id or 'default'}），"
+            f"以下所有“用户”指的都是{current_user_name}本人，不是其他人。\n\n"
         )
-        # 语言指令：让 AGI 用用户设定的语言回复
-        try:
-            from engine.i18n import get_system_lang_instruction
-            lang_inst = get_system_lang_instruction()
-            if lang_inst:
-                prompt = lang_inst + "\n\n" + prompt
-        except Exception:
-            pass
-        return self.b.generate(prompt, max_tokens=1200, temperature=0.75, thinking=False)
+        if profile_context:
+            prompt += f"【用户画像与你的认知】\n{profile_context}\n\n"
+        if volatile_state:
+            prompt += f"【你此刻的生活状态】\n{volatile_state}\n\n"
+        prompt += f"{memory_context}\n\n"
+        if news_section:
+            prompt += f"{news_section}\n"
+        prompt += (
+            f"当前时间：{datetime.now().strftime('%Y年%m月%d日 %H:%M')}"
+            "（此刻真实时间，据此描述当下场景；视觉记忆、最近记忆、对话历史里的时间都是过去，"
+            "不能当作现在，也不能据此推断今天是周几或现在几点）\n"
+            f"{current_user_name}说：\"{user_input}\"\n\n"
+            f"你的内在推理：{inner_reasoning}\n"
+            f"{tool_result_section}"
+            f"回应意图：{response_intent}\n"
+            f"语气风格：{response_tone}"
+        )
+        messages.append({"role": "user", "content": prompt})
+        return self.b.generate(
+            prompt, system=system_text, messages=messages,
+            max_tokens=1200, temperature=0.75, thinking=False)
 
     def _parse_json(self, raw: str, fallback: Dict) -> Dict:
         try:
