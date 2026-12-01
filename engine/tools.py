@@ -3495,12 +3495,37 @@ def stt_record(duration: int = 5) -> Dict:
 # 语音合成工具（TTS）
 # ═══════════════════════════════════════════════════
 
+# 聊天渠道里发语音的唯一方式是 [[voice]] 标记；tts_tool 只是本机外放
+_TTS_CHANNEL_TIP = (
+    "如果是在 QQ / 企业微信 / 飞书里和用户说话，不要用 tts_tool："
+    "直接在回复末尾加 [[voice]] 标记，系统会把文字合成语音发给对方。"
+    "tts_tool 只会让本机扬声器外放，对方收不到；服务器上通常没有扬声器，更不会有声音。"
+)
+
+
+def _local_audio_available() -> bool:
+    """本机是否有可用的音频输出（服务器/容器通常没有）"""
+    if sys.platform in ("win32", "darwin"):
+        return True
+    if os.path.exists("/dev/snd") or os.path.exists("/dev/dsp"):
+        return True
+    if os.environ.get("PULSE_SERVER") or os.environ.get("PIPEWIRE_REMOTE"):
+        return True
+    try:
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        if (Path(runtime) / "pulse" / "native").exists():
+            return True
+    except Exception:
+        pass
+    return False
+
+
 @register_tool(
     name="tts_tool",
     description=(
-        "语音合成工具。将文字转成语音并播放。"
+        "语音合成工具。把文字转成语音并从本机扬声器播放（不是发给聊天对方）。"
         "使用微软 Edge TTS（高质量在线合成）或 pyttsx3（离线兜底）。"
-        "当需要将回复朗读出来时使用。"
+        "在 QQ / 企业微信 / 飞书等聊天渠道里发语音不要用它，改用回复末尾的 [[voice]] 标记。"
     ),
     parameters={
         "text":    {"type": "string", "description": "要朗读的文字", "required": True},
@@ -3552,6 +3577,14 @@ def tts_tool(text: str, voice: str = "", save_to: str = "") -> Dict:
             except Exception as e:
                 return {"ok": False, "error": f"保存失败: {e}"}
         else:
+            # 服务器/容器通常没有声卡：直接如实告知，不要谎报“已播放”
+            if not _local_audio_available():
+                return {
+                    "ok": False,
+                    "error": "当前设备没有可用的扬声器/音频输出，无法外放",
+                    "tip": _TTS_CHANNEL_TIP,
+                }
+
             # 异步播放（不阻塞工具调用）
             result_holder = {"done": False, "ok": False, "error": ""}
             done_event = threading.Event()
@@ -3567,12 +3600,29 @@ def tts_tool(text: str, voice: str = "", save_to: str = "") -> Dict:
 
             tts.speak(text, on_done=_on_done, on_error=_on_error)
 
-            # 等待播放开始（最多等 2 秒）
-            done_event.wait(timeout=2)
+            # 等回执：播放失败会立刻走 on_error；正常播放要等整段放完
+            done_event.wait(timeout=3)
 
+            if result_holder["error"]:
+                return {
+                    "ok": False,
+                    "error": f"播放失败: {result_holder['error']}",
+                    "tip": _TTS_CHANNEL_TIP,
+                }
+            if not result_holder["done"]:
+                # 3 秒内没放完也没报错：只能说“已交给播放器”，不能说“已播放”
+                return {
+                    "ok": True,
+                    "confirmed": False,
+                    "message": f"语音已交给本机播放器（{tts.get_backend_name()}），正在播放或尚未出声",
+                    "tip": _TTS_CHANNEL_TIP,
+                    "text_preview": text[:100],
+                    "backend": tts.get_backend_name(),
+                }
             return {
                 "ok": True,
-                "message": f"语音合成已开始播放（{tts.get_backend_name()}）",
+                "confirmed": True,
+                "message": f"语音已播放（{tts.get_backend_name()}）",
                 "text_preview": text[:100],
                 "backend": tts.get_backend_name()
             }

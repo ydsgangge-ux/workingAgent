@@ -172,37 +172,48 @@ class TTSEngine:
 
         def _run():
             cfg = _load_tts_cfg()
+            ok = False
+
             if str(cfg.get("tts_provider", "edge") or "edge").lower() == "mimo":
                 print(f"[TTS] 后端=MiMo TTS, 文本={text[:30]}...")
-                if self._speak_mimo(text):
-                    if on_done and not self._stop_flag:
-                        on_done()
-                    return
-                print("[TTS] MiMo TTS 失败，降级到 Edge")
+                ok = self._speak_mimo(text)
+                if not ok:
+                    print("[TTS] MiMo TTS 失败，降级到 Edge")
 
-            backend = self._detect_backend()
-            print(f"[TTS] 后端={backend}, 文本={text[:30]}...")
-            try:
-                if backend == "edge":
-                    success = self._speak_edge(text)
-                    if not success:
-                        print("[TTS] edge-tts 失败，降级到 pyttsx3")
-                        if self._pyttsx3_engine is None:
-                            self._try_init_pyttsx3()
-                        if self._pyttsx3_engine:
-                            self._speak_pyttsx3(text)
-                        else:
-                            print("[TTS] 无可用后端")
-                elif backend == "pyttsx3":
-                    self._speak_pyttsx3(text)
-                else:
-                    print("[TTS] 无可用后端，请安装: pip install edge-tts")
-                if on_done and not self._stop_flag:
-                    on_done()
-            except Exception as e:
-                print(f"[TTS] 播放失败: {e}")
+            if not ok:
+                backend = self._detect_backend()
+                print(f"[TTS] 后端={backend}, 文本={text[:30]}...")
+                try:
+                    if backend == "edge":
+                        ok = self._speak_edge(text)
+                        if not ok:
+                            print("[TTS] edge-tts 失败，降级到 pyttsx3")
+                            if self._pyttsx3_engine is None:
+                                self._try_init_pyttsx3()
+                            if self._pyttsx3_engine:
+                                self._speak_pyttsx3(text)
+                                ok = True
+                            else:
+                                print("[TTS] 无可用后端")
+                    elif backend == "pyttsx3":
+                        self._speak_pyttsx3(text)
+                        ok = True
+                    else:
+                        print("[TTS] 无可用后端，请安装: pip install edge-tts")
+                except Exception as e:
+                    print(f"[TTS] 播放失败: {e}")
+                    ok = False
+
+            if not ok:
+                # 没有真正出声：有 on_error 就如实报错；
+                # 只有 on_done 的调用方（如桌宠）仍回调一次，避免界面卡在“朗读中”
                 if on_error:
-                    on_error(str(e))
+                    on_error("没有可用的播放设备或播放器")
+                elif on_done and not self._stop_flag:
+                    on_done()
+                return
+            if on_done and not self._stop_flag:
+                on_done()
 
         self._play_thread = threading.Thread(target=_run, daemon=True)
         self._play_thread.start()
