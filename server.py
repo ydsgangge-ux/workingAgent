@@ -445,6 +445,66 @@ async def save_personality(req: PersonalityUpdate, current: dict = Depends(_requ
     )
     return {"ok": True}
 
+class AvatarRequest(BaseModel):
+    personality: dict
+
+@app.post("/api/personality/avatar")
+def generate_avatar(req: AvatarRequest, current: dict = Depends(_require_admin)):
+    """根据人格设定，用当前 LLM 生成英文外貌描述（用于图片生成）"""
+    llm = getattr(getattr(_agent, "b", None), "llm", None) if _agent else None
+    if llm is None:
+        raise HTTPException(status_code=503, detail="AI 引擎未就绪")
+
+    p = req.personality or {}
+    traits = p.get("traits") or {}
+    trait_map = {
+        "openness": "开放性", "conscientiousness": "尽责性",
+        "extraversion": "外向性", "agreeableness": "亲和性",
+        "neuroticism": "情绪稳定性", "rationality": "理性",
+        "empathy": "同理心", "curiosity": "好奇心",
+    }
+    trait_parts = []
+    for k, label in trait_map.items():
+        try:
+            v = int(traits.get(k, 5))
+        except (TypeError, ValueError):
+            v = 5
+        if v >= 7:
+            trait_parts.append(f"{label}很强({v})")
+        elif v <= 4:
+            trait_parts.append(f"{label}偏低({v})")
+    traits_desc = ("性格特征: " + ", ".join(trait_parts[:5])) if trait_parts else ""
+
+    interests = "、".join(p.get("interests") or [])
+    values = "、".join(p.get("values") or [])
+    sys_prompt = (
+        "You are a character designer. Based on the character info below, "
+        "generate a concise English description of the character's visual appearance "
+        "for AI image generation (anime art style). "
+        "Focus ONLY on visual appearance: hair, eyes, face, outfit, build, expression, aura. "
+        "Keep it under 40 words. No explanations, just the description.\n\n"
+        f"Name: {p.get('name', '')}\n"
+        f"Age: {p.get('age', '')}\n"
+        f"Gender: {p.get('gender', '')}\n"
+        f"Speech style: {p.get('speech_style', '')}\n"
+        f"Worldview: {p.get('worldview', '')}\n"
+        f"Interests: {interests}\n"
+        f"Values: {values}\n"
+        f"Core belief: {p.get('core_belief', '')}\n"
+        f"{traits_desc}"
+    )
+    try:
+        resp = llm.generate(
+            prompt="Generate the visual appearance description now.",
+            system=sys_prompt, temperature=0.8, max_tokens=200,
+        )
+        text = (resp or "").strip().strip('"').strip("'")
+        if not text:
+            raise RuntimeError("模型返回为空")
+        return {"avatar_prompt": text}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"生成失败: {e}")
+
 @app.get("/api/hardware")
 async def get_hardware(current: dict = Depends(_get_current_user)):
     """读取 ha_config.json"""
@@ -1679,7 +1739,10 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
         <div class="section-title">🖼️ 人物形象（用于生成图片）</div>
         <div class="field">
           <textarea id="p-avatar" class="input" rows="2" placeholder="英文描述外貌特征"></textarea>
-          <div class="hint">用于 AI 图片生成</div>
+          <div style="display:flex;gap:.6rem;align-items:center;margin-top:.5rem">
+            <button class="btn" id="btn-gen-avatar" onclick="generateAvatar()">✨ AI 生成</button>
+            <span class="hint" id="avatar-hint">根据当前人格自动生成英文外貌描述</span>
+          </div>
         </div>
       </div>
 
@@ -2371,12 +2434,22 @@ async function loadSettings(){
       sel.appendChild(opt);
     }
     sel.value=cfg.api_provider||'deepseek';
+    // 按厂家分别记住 Key：切换时自动带出，不用重新输入
+    var apiKeys=window.apiKeys=cfg.api_keys||{};
+    if(!apiKeys[sel.value] && cfg.api_key){apiKeys[sel.value]=cfg.api_key;}
     document.getElementById('cfg-model').value=cfg.llm_model||'';
-    document.getElementById('cfg-apikey').value=cfg.api_key||'';
+    document.getElementById('cfg-apikey').value=apiKeys[sel.value]||'';
+    var prevProvider=sel.value;
+    sel.onchange=function(){
+      var inp=document.getElementById('cfg-apikey');
+      apiKeys[prevProvider]=inp.value.trim();
+      prevProvider=sel.value;
+      inp.value=apiKeys[prevProvider]||'';
+      document.getElementById('ollama-fields').style.display=sel.value==='ollama'?'block':'none';
+    };
     // Ollama
     document.getElementById('cfg-ollama-url').value=cfg.ollama_url||'http://localhost:11434';
     document.getElementById('cfg-ollama-model').value=cfg.ollama_model||'qwen3.8';
-    sel.onchange=function(){document.getElementById('ollama-fields').style.display=sel.value==='ollama'?'block':'none';};
     sel.onchange();
     // Vision
     var vsel=document.getElementById('cfg-vision-provider');
@@ -2494,9 +2567,13 @@ async function saveSettings(){
   try{
     var r=await fetch('/api/config');var cfg=await r.json();
   }catch(e){cfg={};}
-  cfg.api_provider=document.getElementById('cfg-provider').value;
+  var _prov=document.getElementById('cfg-provider').value;
+  var _keys=window.apiKeys||{};
+  _keys[_prov]=document.getElementById('cfg-apikey').value.trim();
+  cfg.api_keys=_keys;
+  cfg.api_provider=_prov;
   cfg.llm_model=document.getElementById('cfg-model').value.trim();
-  cfg.api_key=document.getElementById('cfg-apikey').value.trim();
+  cfg.api_key=_keys[_prov];
   cfg.ollama_url=document.getElementById('cfg-ollama-url').value.trim();
   cfg.ollama_model=document.getElementById('cfg-ollama-model').value.trim();
   cfg.vision_provider=document.getElementById('cfg-vision-provider').value;
@@ -2694,8 +2771,7 @@ async function loadPersonality(){
   }catch(e){console.error('loadPersonality',e);}
 }
 
-async function savePersonality(){
-  var msg=document.getElementById('personality-msg');msg.textContent='';
+function collectPersonality(){
   function pl(s){return s.split(',').map(function(x){return x.trim();}).filter(Boolean);}
   var data={
     name:document.getElementById('p-name').value.trim()||'未命名',
@@ -2714,6 +2790,31 @@ async function savePersonality(){
   TRAITS.forEach(function(t){
     data.traits[t.key]=parseInt(document.getElementById('ts-'+t.key).value);
   });
+  return data;
+}
+
+async function generateAvatar(){
+  var btn=document.getElementById('btn-gen-avatar');
+  var hint=document.getElementById('avatar-hint');
+  btn.disabled=true;hint.textContent='⏳ AI 正在生成人物形象…';hint.style.color='var(--accent)';
+  try{
+    var r=await fetch('/api/personality/avatar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({personality:collectPersonality()})});
+    var d=await r.json();
+    if(r.ok && d.avatar_prompt){
+      document.getElementById('p-avatar').value=d.avatar_prompt;
+      hint.textContent='✅ 已生成，可手动修改';hint.style.color='var(--ok)';
+    }else{
+      hint.textContent='❌ '+(d.detail||'生成失败');hint.style.color='var(--danger)';
+    }
+  }catch(e){
+    hint.textContent='❌ 网络错误';hint.style.color='var(--danger)';
+  }
+  btn.disabled=false;
+}
+
+async function savePersonality(){
+  var msg=document.getElementById('personality-msg');msg.textContent='';
+  var data=collectPersonality();
   try{
     var r=await fetch('/api/personality',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({personality:data})});
     if(r.ok){msg.textContent='✅ 已保存，下次对话生效';msg.style.color='var(--ok)';}

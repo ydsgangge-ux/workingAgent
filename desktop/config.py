@@ -26,6 +26,7 @@ LOG_FILE         = DATA_ROOT / "workingagent.log"
 # ── 默认配置 ──────────────────────────────────────
 DEFAULT_CONFIG = {
     "api_key":           "",
+    "api_keys":          {},                # 按厂家分别保存的 Key：{provider: key}
     "api_provider":      "deepseek",        # "deepseek" | "ollama"
     "ollama_url":        "http://localhost:11434",
     "ollama_model":      "qwen3.8",
@@ -147,10 +148,17 @@ def load_config() -> dict:
             saved = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig"))
             cfg = DEFAULT_CONFIG.copy()
             cfg.update(saved)
+            cfg["api_keys"] = dict(cfg.get("api_keys") or {})
+            # 迁移旧配置：只有单个 api_key 时，归到当前厂家
+            _prov = str(cfg.get("api_provider") or "deepseek")
+            if cfg.get("api_key") and not cfg["api_keys"].get(_prov):
+                cfg["api_keys"][_prov] = cfg["api_key"]
             return cfg
         except Exception as e:
             print(f"[配置] 读取失败（已回退默认配置）: {e}")
-    return DEFAULT_CONFIG.copy()
+    cfg = DEFAULT_CONFIG.copy()
+    cfg["api_keys"] = {}
+    return cfg
 
 
 def save_config(cfg: dict):

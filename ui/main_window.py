@@ -1766,6 +1766,8 @@ class SettingsPage(QWidget):
             if self._provider.itemData(i) == saved_provider:
                 self._provider.setCurrentIndex(i); break
         self._provider.currentIndexChanged.connect(self._on_provider_changed)
+        # 用于切换时把 Key 存回上一个厂家（取实际选中的值，避免配置里是无效厂家名）
+        self._last_provider = self._provider.currentData() or "deepseek"
         api_lay.addWidget(self._provider, 1, 1)
 
         # 模型选择
@@ -2852,6 +2854,15 @@ class SettingsPage(QWidget):
         info = PROVIDER_INFO.get(key, {})
         is_ollama = key == "ollama"
 
+        # 切换厂家时：先把输入框里的 Key 存回上一个厂家，再载入新厂家的 Key
+        api_keys = self._cfg.setdefault("api_keys", {})
+        prev = getattr(self, "_last_provider", "")
+        if prev and prev != key and hasattr(self, "_api_key"):
+            api_keys[prev] = self._api_key.text().strip()
+        if hasattr(self, "_api_key"):
+            self._api_key.setText(str(api_keys.get(key, "")))
+        self._last_provider = key
+
         # 更新模型列表
         self._model_combo.clear()
         for m in info.get("models", []):
@@ -3082,6 +3093,7 @@ class SettingsPage(QWidget):
         self._cfg["api_provider"]      = provider_key
         self._cfg["language"]          = lang_key
         self._cfg["api_key"]           = self._api_key.text().strip()
+        self._cfg.setdefault("api_keys", {})[provider_key] = self._cfg["api_key"]
         self._cfg["llm_model"]         = self._model_combo.currentText().strip()
         self._cfg["ollama_url"]        = self._ollama_url.text().strip()
         self._cfg["ollama_model"]      = self._ollama_model.text().strip()
