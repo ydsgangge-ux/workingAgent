@@ -624,6 +624,12 @@ class AGIApp:
                 if result.get("ok"):
                     msg = result.get("message", f"{tool_name} 执行成功")
                     self._deliver_timed_message(f"（定时任务）{msg}", content)
+                    # 窗口不可见时，把工具产出的图片/文件一并转发
+                    if not self.main_win.isVisible() and not self.float_win.isVisible():
+                        from engine import proactive
+                        arts = proactive.extract_artifacts(result)
+                        if arts:
+                            self._forward_media_to_channels("", arts)
             except Exception as e:
                 print(f"[定时任务] 工具执行失败: {e}")
 
@@ -809,6 +815,22 @@ class AGIApp:
 
         threading.Thread(target=_run, daemon=True).start()
 
+    def _forward_media_to_channels(self, text: str, paths: list,
+                                   kind: str = None):
+        """桌面端不可见时，把图片/文件转发到已绑定的外部账号"""
+        if not self.agent or not paths:
+            return
+        from engine import proactive
+        uid = proactive.owner_person_id(self.agent.auth)
+        identity = getattr(self.agent, "identity", None)
+
+        def _run():
+            ch = proactive.deliver_media(uid, identity, text, paths, kind)
+            if ch:
+                print(f"[转发] 桌面不可见，已发送 {len(paths)} 个产物到 {ch}")
+
+        threading.Thread(target=_run, daemon=True).start()
+
     def _on_proactive_replied(self, proactive_msg: str, user_reply: str):
         """主动消息被回复：设标记，让 process() 存储时前面多拼一句"""
         if user_reply and self.agent:
@@ -929,8 +951,9 @@ class AGIApp:
             # 再显示图片气泡（AI 生成，靠左）
             chat._show_image_bubble(image_path, is_user=False)
         else:
-            # 窗口都不可见，用托盘通知
+            # 窗口都不可见，托盘提示 + 把图片转发到绑定的手机账号
             self.tray.notify("AGI 给你分享了一张图", caption)
+            self._forward_media_to_channels(caption, [image_path], "image")
 
     def _on_engine_failed(self, err: str):
         self.splash.finish(self.main_win)

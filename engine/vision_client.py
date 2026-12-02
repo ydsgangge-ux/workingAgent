@@ -297,6 +297,15 @@ class VisionClient:
         """
         data_url = f"data:{media_type};base64,{b64_str}"
 
+        # 视频走 video_url 字段（Mimo / Qwen 等 OpenAI 兼容接口），
+        # 塞进 image_url 会被接口以"不支持的图片格式"拒绝
+        if media_type.startswith("video/"):
+            media_item = {"type": "video_url",
+                          "video_url": {"url": data_url}}
+        else:
+            media_item = {"type": "image_url",
+                          "image_url": {"url": data_url}}
+
         # 根据不同服务商设置 base_url
         if not self.base_url:
             if self.provider == "qwen":
@@ -311,8 +320,7 @@ class VisionClient:
             "messages": [{
                 "role": "user",
                 "content": [
-                    {"type": "image_url",
-                     "image_url": {"url": data_url}},
+                    media_item,
                     {"type": "text", "text": prompt}
                 ]
             }],

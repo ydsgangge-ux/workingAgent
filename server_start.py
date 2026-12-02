@@ -230,6 +230,7 @@ def _deliver_timed_task(task: dict):
     action = task.get("action", "speak")
     params = task.get("action_params", {}) or {}
     content = task.get("content", "")
+    artifacts = []
 
     if action == "speak":
         message = params.get("message", content)
@@ -245,13 +246,15 @@ def _deliver_timed_task(task: dict):
         if not result.get("ok"):
             return
         message = f"（定时任务）{result.get('message', f'{tool_name} 执行成功')}"
+        artifacts = proactive.extract_artifacts(result)
     else:
         return
 
     if not message:
         return
     agent.append_to_history("assistant", f"[定时提醒]{message}")
-    ch = proactive.deliver(_owner_uid, agent.identity, message, kind="timed")
+    ch = proactive.deliver_media(_owner_uid, agent.identity, message,
+                                 artifacts, kind=None)
     print(f"[定时任务] {content[:40]} → {ch or '无可用渠道'}")
 
 
@@ -319,6 +322,59 @@ def _proactive_loop():
 
 
 threading.Thread(target=_proactive_loop, daemon=True).start()
+
+
+def _image_prompt() -> str:
+    try:
+        desc = agent.personality.to_prompt_description()[:200]
+    except Exception:
+        desc = "一个温柔、好奇的年轻人"
+    return (f"{desc}。生成一张此刻生活里随手拍的照片，真实摄影风格，"
+            f"自然光，有生活气息，不要文字和水印")
+
+
+def _image_loop():
+    """桌面端不在时，每 2.5~3.5 小时主动分享一张图片（每天最多 3 张）"""
+    from engine.image_gen import generate_image_with_prompt
+    last = time.time()
+    interval = random.randint(150, 210) * 60
+    count = 0
+    day = datetime.now().date()
+
+    while True:
+        time.sleep(60)
+        try:
+            if proactive.desktop_alive() or not _owner_uid:
+                continue
+            now = datetime.now()
+            if now.hour < 7:
+                continue
+            if now.date() != day:
+                day, count = now.date(), 0
+            if count >= 3:
+                continue
+            if time.time() - last < interval:
+                continue
+
+            interval = random.randint(150, 210) * 60
+            last = time.time()
+            path = generate_image_with_prompt(_image_prompt(), size="1024x1024")
+            if not path:
+                continue
+            caption = random.choice([
+                "刚刚拍的，给你看看", "今天的光线很好看", "突然想给你看这个",
+            ])
+            agent.append_to_history("assistant", f"[我主动分享的图片]{caption}")
+            ch = proactive.deliver_media(_owner_uid, agent.identity,
+                                         caption, [path], kind="image")
+            if ch:
+                count += 1
+                print(f"[主动图片] 已发送到 {ch}: {path}")
+        except Exception as e:
+            print(f"[主动图片] 生成失败: {e}")
+
+
+threading.Thread(target=_image_loop, daemon=True).start()
 
 # ── 手机 WebSocket 服务（外出摄像头）────────────────────────
 try:

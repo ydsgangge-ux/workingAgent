@@ -8,7 +8,7 @@ let currentChatId = null;
 let chatHistory = {};
 let isTyping = false;
 let sidebarOpen = window.innerWidth > 768; // 手机端侧边栏默认收起
-let pendingImage = null;  // { image_path, image_url } 待发送的图片
+let pendingImage = null;  // { file_path, file_kind, file_url, filename } 待发送的附件
 
 socket.on('connect', () => {
   console.log('Connected');
@@ -139,26 +139,34 @@ function sendMessage() {
 
   // 如果有待发送图片，先上传再发消息
   if (pendingImage) {
-    const img = pendingImage;
+    const f = pendingImage;
     pendingImage = null;
     updateAttachBtn(false);
 
-    // 先显示图片在聊天中
+    // 先显示附件在聊天中
     document.getElementById('welcomeScreen')?.remove();
 
-    // 如果有文本就一起发，否则发空消息+图片
     const msgText = text || '';
     input.value = '';
     autoResize(input);
 
-    appendMessage({ role: 'user', content: msgText, image_url: img.image_url });
+    if (f.file_kind === 'video') {
+      appendMessage({ role: 'user', content: (msgText || '🎬 ' + (f.filename || '视频')) });
+      appendMessage({ role: 'user', content: '', video_url: f.file_url });
+    } else {
+      appendMessage({ role: 'user', content: msgText, image_url: f.file_url });
+    }
     scrollToBottom();
 
     socket.emit('chat:message', {
       chat_id: currentChatId || '',
       message: msgText,
-      image_path: img.image_path,
-      image_url: img.image_url,
+      file_path: f.file_path,
+      file_kind: f.file_kind,
+      file_url: f.file_url,
+      file_name: f.filename || '',
+      image_path: f.file_kind === 'image' ? f.file_path : '',
+      image_url: f.file_kind === 'image' ? f.file_url : '',
     });
     showTyping();
     return;
@@ -185,12 +193,12 @@ function autoResize(el) {
   el.style.height = Math.min(el.scrollHeight, 160) + 'px';
 }
 
-/* ── 图片上传 ── */
+/* ── 附件上传（图片/视频）── */
 function initImageUpload() {
   // 创建隐藏的文件输入
   const fileInput = document.createElement('input');
   fileInput.type = 'file';
-  fileInput.accept = 'image/*';
+  fileInput.accept = 'image/*,video/*';
   fileInput.style.display = 'none';
   fileInput.id = 'imageFileInput';
   document.body.appendChild(fileInput);
@@ -199,9 +207,10 @@ function initImageUpload() {
     const file = e.target.files[0];
     if (!file) return;
 
-    // 检查文件大小（限制 10MB）
-    if (file.size > 10 * 1024 * 1024) {
-      alert('图片不能超过 10MB');
+    const isVideo = (file.type || '').startsWith('video/');
+    const limit = isVideo ? 40 * 1024 * 1024 : 10 * 1024 * 1024;
+    if (file.size > limit) {
+      alert(isVideo ? '视频不能超过 40MB' : '图片不能超过 10MB');
       fileInput.value = '';
       return;
     }
@@ -210,15 +219,19 @@ function initImageUpload() {
     reader.onload = function(ev) {
       const base64 = ev.target.result;
       // 通过 WebSocket 上传（绕过 HTTP cookie 认证问题）
-      socket.emit('upload_image', { data: base64, filename: file.name }, res => {
+      socket.emit('upload_file', { data: base64, filename: file.name }, res => {
         if (res && res.ok) {
-          pendingImage = { image_path: res.image_path, image_url: res.image_url };
+          pendingImage = {
+            file_path: res.file_path,
+            file_kind: res.file_kind,
+            file_url: res.file_url,
+            filename: res.filename || file.name,
+          };
           updateAttachBtn(true);
           document.getElementById('chatInput').focus();
         } else {
-          alert('图片上传失败：' + ((res && res.error) || '未知错误'));
+          alert('附件上传失败：' + ((res && res.error) || '未知错误'));
         }
-        // 上传完成后再清空，避免中断读取
         fileInput.value = '';
       });
     };
@@ -247,9 +260,14 @@ function initImageUpload() {
         const reader = new FileReader();
         reader.onload = function(ev) {
           const base64 = ev.target.result;
-          socket.emit('upload_image', { data: base64, filename: 'paste_' + Date.now() + '.png' }, res => {
+          socket.emit('upload_file', { data: base64, filename: 'paste_' + Date.now() + '.png' }, res => {
             if (res && res.ok) {
-              pendingImage = { image_path: res.image_path, image_url: res.image_url };
+              pendingImage = {
+                file_path: res.file_path,
+                file_kind: res.file_kind,
+                file_url: res.file_url,
+                filename: res.filename || '粘贴图片',
+              };
               updateAttachBtn(true);
             } else {
               alert('图片粘贴失败：' + ((res && res.error) || '未知错误'));
@@ -267,10 +285,10 @@ function updateAttachBtn(hasPending) {
   const btn = document.querySelector('.btn-attach');
   if (hasPending) {
     btn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
-    btn.title = '有图片待发送';
+    btn.title = '有附件待发送';
   } else {
     btn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
-    btn.title = '添加图片';
+    btn.title = '添加图片/视频';
   }
 }
 
@@ -284,6 +302,10 @@ function appendMessage(m) {
   // 显示图片
   if (m.image_url) {
     html += `<img src="${m.image_url}" class="message-image" alt="uploaded image" onclick="openImageViewer(this.src)">`;
+  }
+  // 显示视频
+  if (m.video_url) {
+    html += `<video src="${m.video_url}" class="message-image" controls preload="metadata" style="max-width:320px;border-radius:10px"></video>`;
   }
 
   html += formatContent(m.content || '');

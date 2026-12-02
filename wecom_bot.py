@@ -177,6 +177,7 @@ class WecomBot:
 
         # 供 ChannelBus 主动发消息（桌面端不在时转发到企微）
         channel_bus.register_sender("wecom", self._send_proactive)
+        channel_bus.register_media_sender("wecom", self._send_media_proactive)
 
         # ── 注册事件回调 ──
         async def on_text(frame):
@@ -228,6 +229,20 @@ class WecomBot:
                 return
             print(f"[WecomBot] 收到文件: {name}")
             await self._run_agent(frame, f"[文件:{path}]", display_text=f"（文件：{name}）")
+
+        async def on_video(frame):
+            video = frame.body.get("video") or {}
+            url = video.get("url") or ""
+            aes_key = video.get("aeskey") or video.get("aes_key") or ""
+            if not url:
+                await self._quick_reply(frame, "视频没拿到，麻烦重发一次～")
+                return
+            path = await self._download(url, aes_key, "video.mp4")
+            if not path:
+                await self._quick_reply(frame, "视频下载失败，请稍后再试～")
+                return
+            print("[WecomBot] 收到视频")
+            await self._run_agent(frame, f"[视频:{path}]", display_text="[视频]")
 
         async def on_mixed(frame):
             """图文混排：尽量拆成文本 + 图片附件"""
@@ -289,6 +304,7 @@ class WecomBot:
         self._client.on("message.voice", self._safe(on_voice))
         self._client.on("message.image", self._safe(on_image))
         self._client.on("message.file",  self._safe(on_file))
+        self._client.on("message.video", self._safe(on_video))
         self._client.on("message.mixed", self._safe(on_mixed))
         self._client.on("event.enter_chat", self._safe(on_enter))
         self._client.on("connected", on_connected)
@@ -735,4 +751,35 @@ class WecomBot:
             return True
         except Exception as e:
             print(f"[WecomBot] 主动发送失败: {e}")
+            return False
+
+    def _send_media_proactive(self, chatid: str, path: str,
+                              kind: str = "image") -> bool:
+        """供 ChannelBus 调用：主动发图片/文件到企微"""
+        if not self._loop or not self._client:
+            return False
+        src = Path(path)
+        if not src.is_file():
+            return False
+
+        async def _do():
+            if getattr(self, "_media_api", "path") == "path":
+                await self._client.send_message(
+                    chatid, {"msgtype": kind, kind: {"path": str(src)}})
+                return
+            data = await asyncio.to_thread(src.read_bytes)
+            up = await self._client.upload_media(
+                data, type=kind, filename=src.name)
+            media_id = (up.get("media_id") if isinstance(up, dict)
+                        else getattr(up, "media_id", None))
+            if not media_id:
+                raise RuntimeError("未返回 media_id")
+            await self._client.send_message(
+                chatid, {"msgtype": kind, kind: {"media_id": media_id}})
+
+        try:
+            asyncio.run_coroutine_threadsafe(_do(), self._loop)
+            return True
+        except Exception as e:
+            print(f"[WecomBot] 主动发送{kind}失败: {e}")
             return False

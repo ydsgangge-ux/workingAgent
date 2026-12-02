@@ -288,6 +288,23 @@ class LarkBot:
         # 供 ChannelBus 主动发消息（桌面端不在时转发到飞书）
         channel_bus.register_sender(
             "lark", lambda target, text: self._http.send_text(target, text))
+        channel_bus.register_media_sender("lark", self._send_media_proactive)
+
+    def _send_media_proactive(self, chat_id: str, path: str,
+                              kind: str = "image") -> bool:
+        """供 ChannelBus 调用：主动发图片/文件到飞书"""
+        src = Path(path)
+        if not src.is_file():
+            return False
+        try:
+            if kind == "image":
+                image_key = self._http.upload_image(str(src))
+                return bool(image_key and self._http.send_image(chat_id, image_key))
+            file_key = self._http.upload_file(str(src), src.name)
+            return bool(file_key and self._http.send_file(chat_id, file_key))
+        except Exception as e:
+            print(f"[LarkBot] 主动发送{kind}失败: {e}")
+            return False
 
         def on_message(data: lark.im.v1.P2ImMessageReceiveV1):
             """收到消息 → 另起线程处理（长连接需 3 秒内返回，否则会重推）"""

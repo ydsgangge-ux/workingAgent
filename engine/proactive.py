@@ -101,6 +101,59 @@ def has_channel_delivery(person_id: str, identity) -> bool:
                for l in links)
 
 
+def has_media_delivery(person_id: str, identity) -> bool:
+    """该人是否有可用的外部渠道发图片/文件"""
+    if not person_id or not identity:
+        return False
+    try:
+        links = identity.links(person_id)
+    except Exception:
+        return False
+    return any(channel_bus.can_send_media(l.get("external_id", ""),
+                                         l.get("channel", ""))
+               for l in links)
+
+
+# ── 工具产物提取 ──────────────────────────────────────
+_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+_VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
+_ARTIFACT_KEYS = ("image_path", "images", "image", "path", "file", "files",
+                  "pdf_path", "docx_path", "xlsx_path", "pptx_path",
+                  "video_path", "output", "outputs")
+
+
+def _kind_of(path: str) -> str:
+    ext = Path(path).suffix.lower()
+    if ext in _IMAGE_EXT:
+        return "image"
+    if ext in _VIDEO_EXT:
+        return "video"
+    return "file"
+
+
+def extract_artifacts(result) -> list:
+    """从工具返回里挑出真实存在的产物文件路径"""
+    if not isinstance(result, dict):
+        return []
+    found = []
+    for key in _ARTIFACT_KEYS:
+        value = result.get(key)
+        if isinstance(value, str):
+            found.append(value)
+        elif isinstance(value, (list, tuple)):
+            found.extend(v for v in value if isinstance(v, str))
+
+    out, seen = [], set()
+    for p in found:
+        try:
+            if p and p not in seen and Path(p).is_file():
+                seen.add(p)
+                out.append(p)
+        except Exception:
+            continue
+    return out
+
+
 def deliver(person_id: str, identity, text: str,
             kind: str = "proactive") -> str:
     """投递一条主动消息；返回 'ui' / 渠道名 / 空串（没发出去）"""
@@ -124,5 +177,52 @@ def deliver(person_id: str, identity, text: str,
             if link.get("channel") != channel:
                 continue
             if channel_bus.send(link.get("external_id", ""), channel, text):
+                return channel
+    return ""
+
+
+def deliver_media(person_id: str, identity, text: str = "",
+                  paths: Optional[list] = None, kind: Optional[str] = None) -> str:
+    """投递文字 + 图片/文件；返回渠道名或空串
+
+    选中的渠道必须支持媒体发送；文字会先发，再逐个发产物。
+    """
+    files = []
+    for p in (paths or []):
+        try:
+            if p and Path(p).is_file():
+                files.append(p)
+        except Exception:
+            continue
+    if not text and not files:
+        return ""
+    if not person_id or not identity:
+        return ""
+
+    try:
+        links = identity.links(person_id)
+    except Exception:
+        return ""
+
+    for channel in channel_bus.PRIORITY:
+        for link in links:
+            if link.get("channel") != channel:
+                continue
+            external_id = link.get("external_id", "")
+            if not files:
+                if channel_bus.send(external_id, channel, text):
+                    return channel
+                continue
+            if not channel_bus.can_send_media(external_id, channel):
+                continue
+            if text:
+                channel_bus.send(external_id, channel, text)
+            ok = True
+            for p in files:
+                if not channel_bus.send_media(external_id, channel, p,
+                                              kind or _kind_of(p)):
+                    ok = False
+                    break
+            if ok:
                 return channel
     return ""

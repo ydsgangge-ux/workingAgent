@@ -329,11 +329,32 @@ class QQBot:
                                         args=(self._on_event,), daemon=True)
         self._thread.start()
         print("[QQBot] QQ 机器人已启动（OneBot 11 / NapCat）")
+        channel_bus.register_sender("qq", self._send_proactive)
+        channel_bus.register_media_sender("qq", self._send_media_proactive)
 
     def _send_proactive(self, user_id: str, text: str) -> bool:
         """供 ChannelBus 调用：桌面端不可见时把主动消息发到 QQ"""
         ret = self._client.send_private(user_id, text)
         return str(ret.get("status", "")) == "ok" or ret.get("retcode") == 0
+
+    def _send_media_proactive(self, user_id: str, path: str,
+                              kind: str = "image") -> bool:
+        """供 ChannelBus 调用：主动发图片/文件到 QQ"""
+        src = Path(path)
+        if not src.is_file():
+            return False
+        try:
+            if kind == "image":
+                b64 = base64.b64encode(src.read_bytes()).decode()
+                seg = {"type": "image", "data": {"file": f"base64://{b64}"}}
+            else:
+                seg = {"type": "file",
+                       "data": {"file": src.resolve().as_uri(), "name": src.name}}
+            ret = self._client.send_private(user_id, [seg])
+            return str(ret.get("status", "")) == "ok" or ret.get("retcode") == 0
+        except Exception as e:
+            print(f"[QQBot] 主动发送{kind}失败: {e}")
+            return False
 
     def stop(self):
         self._client.stop()

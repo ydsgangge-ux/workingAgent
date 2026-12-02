@@ -97,6 +97,7 @@ class QQOfficialBot:
         if not self._hold_lock():
             return None
         channel_bus.register_sender("qqoff", self._send_proactive)
+        channel_bus.register_media_sender("qqoff", self._send_media_proactive)
         threading.Thread(target=lambda: asyncio.run(self._main()),
                          daemon=True).start()
         return self
@@ -534,6 +535,33 @@ class QQOfficialBot:
             return False
         self._send_sync(route, target, "", text)
         return True
+
+    def _send_media_proactive(self, packed: str, path: str,
+                              kind: str = "image") -> bool:
+        """供 ChannelBus 调用：主动发图片/文件到 QQ官方"""
+        route, _, target = (packed or "").partition("|")
+        src = Path(path)
+        if not route or not target or not self._loop or not src.is_file():
+            return False
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self._send_media_path(route, target, src), self._loop)
+            return True
+        except Exception as e:
+            print(f"[QQOfficial] 主动发送{kind}失败: {e}")
+            return False
+
+    async def _send_media_path(self, route: str, target: str, src: Path) -> bool:
+        file_info = await self._upload(route, target, src)
+        if not file_info:
+            return False
+        res = await self._api("POST", f"/v2/{route}/{target}/messages", {
+            "msg_type": 7,
+            "media": {"file_info": file_info},
+            "msg_id": "",
+            "msg_seq": 1,
+        })
+        return bool(res)
 
 
 # ── 便捷入口（main.py 调用）──────────────────────────────

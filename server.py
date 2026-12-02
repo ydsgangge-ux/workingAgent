@@ -88,6 +88,8 @@ class LoginRequest(BaseModel):
 class ChatRequest(BaseModel):
     message: str = ""
     image: Optional[str] = None
+    file_path: str = ""
+    file_kind: str = ""
 
 class SimLifeModeRequest(BaseModel):
     enabled: bool
@@ -144,7 +146,8 @@ async def me(current: dict = Depends(_get_current_user)):
 
 @app.post("/api/chat")
 async def chat(req: ChatRequest, current: dict = Depends(_get_current_user)):
-    if not req.message.strip() and not getattr(req, 'image', None):
+    if not req.message.strip() and not getattr(req, 'image', None) \
+            and not (getattr(req, 'file_path', '') or '').strip():
         raise HTTPException(status_code=400, detail="消息不能为空")
     if _agent is None:
         raise HTTPException(status_code=503, detail="AGI引擎未就绪")
@@ -156,10 +159,15 @@ async def chat(req: ChatRequest, current: dict = Depends(_get_current_user)):
     if _auth_manager and user:
         _auth_manager.login(user)
 
-    # 构造消息（含图片信息）
+    # 构造消息（含图片 / 视频 / 文件信息）
     msg = req.message.strip()
     image_url = getattr(req, 'image', None)
-    if image_url:
+    file_path = (getattr(req, 'file_path', '') or '').strip()
+    file_kind = (getattr(req, 'file_kind', '') or '').strip().lower()
+    if file_path:
+        tag = {"image": "图片", "video": "视频"}.get(file_kind, "文件")
+        msg = f"[{tag}:{file_path}]\n{msg}" if msg else f"[{tag}:{file_path}]"
+    elif image_url:
         # 将 web URL 转为本地路径，让 agent 能访问到文件
         local_path = None
         if image_url.startswith("/images/"):
@@ -982,9 +990,24 @@ async def api_upload_image(req: dict, current: dict = Depends(_get_current_user)
             b64_data = b64_data.split(",", 1)[1]
         content = base64.b64decode(b64_data)
 
+        _ext = Path(filename).suffix.lower()
+        _video_ext = {".mp4", ".mov", ".webm", ".avi", ".mkv"}
+        if _ext in _video_ext:
+            # 视频放到 inbox/web，agent 收到 [视频:路径] 后会走多模态理解
+            inbox = Path(__file__).parent / "inbox" / "web"
+            inbox.mkdir(parents=True, exist_ok=True)
+            save_path = inbox / safe_name
+            save_path.write_bytes(content)
+            return {"ok": True, "file_path": str(save_path),
+                    "file_kind": "video", "file_url": "",
+                    "filename": filename}
+
         with open(save_path, "wb") as f:
             f.write(content)
-        return {"ok": True, "image_url": f"/images/uploads/{safe_name}", "image_path": str(save_path)}
+        return {"ok": True, "image_url": f"/images/uploads/{safe_name}",
+                "image_path": str(save_path),
+                "file_path": str(save_path), "file_kind": "image",
+                "filename": filename}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -1366,7 +1389,7 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
       </div>
     </div>
     <div class="chat-inputbar">
-      <input type="file" id="imgInput" accept="image/*" style="display:none" onchange="onImgSelect(this)">
+      <input type="file" id="imgInput" accept="image/*,video/*" style="display:none" onchange="onImgSelect(this)">
       <button class="imgbtn" onclick="document.getElementById('imgInput').click()" title="发送图片">
         <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>
       </button>
@@ -2334,7 +2357,7 @@ async function skillLoad(emptyHint){
 }
 
 // ── 聊天 ──
-var _pendingImgUrl=null;  // 待发送的图片 URL
+var _pendingFile=null;  // 待发送的图片/视频 {path,kind,url,name}
 
 function chatEmptyHTML(){
   return '<div class="chat-empty"><div class="chat-empty-icon"><svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg></div><div style="font-size:1rem;font-weight:600;color:var(--soft)">你好</div><div style="font-size:.8rem;color:var(--muted)">有什么我可以帮你的？</div></div>';
@@ -2343,17 +2366,28 @@ function chatEmptyHTML(){
 function onImgSelect(input){
   if(!input.files||!input.files[0])return;
   var file=input.files[0];
+  var isVideo=(file.type||'').indexOf('video/')===0;
+  var limit=isVideo?40*1024*1024:10*1024*1024;
+  if(file.size>limit){alert(isVideo?'视频不能超过 40MB':'图片不能超过 10MB');input.value='';return;}
   var reader=new FileReader();
   reader.onload=function(e){
-    document.getElementById('imgThumb').src=e.target.result;
-    document.getElementById('imgPreview').style.display='inline-block';
+    if(isVideo){
+      document.getElementById('imgThumb').src='';
+      document.getElementById('imgPreview').style.display='inline-block';
+    }else{
+      document.getElementById('imgThumb').src=e.target.result;
+      document.getElementById('imgPreview').style.display='inline-block';
+    }
     // base64 上传（不依赖 multipart）
     fetch('/api/upload_image',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({data:e.target.result,filename:file.name})
     }).then(function(r){return r.json();}).then(function(d){
-      if(d.ok){_pendingImgUrl=d.image_url;}
-      else{clearImgPreview();alert('图片上传失败: '+(d.error||''));}
-    }).catch(function(){clearImgPreview();alert('图片上传失败');});
+      if(d.ok){
+        _pendingFile={path:d.file_path||d.image_path,kind:d.file_kind||'image',
+                      url:d.file_url||d.image_url||'',name:file.name};
+      }
+      else{clearImgPreview();alert('上传失败: '+(d.error||''));}
+    }).catch(function(){clearImgPreview();alert('上传失败');});
   };
   reader.readAsDataURL(file);
   input.value='';
@@ -2362,18 +2396,20 @@ function onImgSelect(input){
 function clearImgPreview(){
   document.getElementById('imgPreview').style.display='none';
   document.getElementById('imgThumb').src='';
-  _pendingImgUrl=null;
+  _pendingFile=null;
 }
 
 async function send(){
   var inp=document.getElementById('inp');
   var msg=inp.value.trim();
-  var imgUrl=_pendingImgUrl;
-  if(!msg&&!imgUrl)return;
+  var file=_pendingFile;
+  if(!msg&&!file)return;
   clearEmpty();
-  // 显示用户消息（含图片）
-  if(imgUrl){
-    addRow('me',msg||'[图片]',imgUrl);
+  // 显示用户消息（含图片/视频）
+  if(file&&file.kind==='image'){
+    addRow('me',msg||'[图片]',file.url);
+  }else if(file&&file.kind==='video'){
+    addRow('me',msg||'[视频]');
   }else{
     addRow('me',msg);
   }
@@ -2381,8 +2417,13 @@ async function send(){
   var t=addTyping();
   document.getElementById('sendBtn').disabled=true;
   try{
-    var body={message:msg||'请看这张图片'};
-    if(imgUrl)body.image=imgUrl;
+    var body={message:msg};
+    if(file){
+      body.file_path=file.path;
+      body.file_kind=file.kind;
+      if(file.kind==='image'&&file.url)body.image=file.url;
+      if(file.kind==='video'&&!msg)body.message='请描述这个视频的内容';
+    }
     var r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     t.remove();
     if(r.status===401){doLogout();return;}

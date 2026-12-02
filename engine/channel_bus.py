@@ -18,6 +18,7 @@ _TARGETS_FILE = Path(__file__).resolve().parent.parent / "data" / "channel_targe
 
 _lock = threading.Lock()
 _senders: Dict[str, Callable[[str, str], bool]] = {}
+_media_senders: Dict[str, Callable[[str, str, str], bool]] = {}
 _targets: Dict[str, str] = {}
 
 
@@ -46,6 +47,13 @@ def register_sender(channel: str, fn: Callable[[str, str], bool]):
     """渠道机器人启动时调用；之后发往该渠道的消息交给 fn(target, text)"""
     with _lock:
         _senders[channel] = fn
+
+
+def register_media_sender(channel: str,
+                          fn: Callable[[str, str, str], bool]):
+    """注册媒体发送器；fn(target, path, kind)，kind 为 image/file/video"""
+    with _lock:
+        _media_senders[channel] = fn
 
 
 def remember_target(external_id: str, target: str):
@@ -77,6 +85,27 @@ def can_send(external_id: str, channel: str) -> bool:
     with _lock:
         return bool(external_id and channel in _senders
                     and _target_for(external_id, channel))
+
+
+def can_send_media(external_id: str, channel: str) -> bool:
+    with _lock:
+        return bool(external_id and channel in _media_senders
+                    and _target_for(external_id, channel))
+
+
+def send_media(external_id: str, channel: str,
+               path: str, kind: str = "image") -> bool:
+    """向已绑定账号主动发图片/文件，返回是否提交成功"""
+    with _lock:
+        fn = _media_senders.get(channel)
+        target = _target_for(external_id, channel)
+    if not fn or not target or not path:
+        return False
+    try:
+        return bool(fn(target, path, kind))
+    except Exception as e:
+        print(f"[ChannelBus] {channel} 主动媒体发送失败: {e}")
+        return False
 
 
 def send(external_id: str, channel: str, text: str) -> bool:

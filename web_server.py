@@ -233,6 +233,23 @@ def delete_chat(chat_id):
     return jsonify({"ok": True})
 
 
+@app.route("/api/uploads/<path:filename>")
+def serve_upload(filename):
+    """聊天附件预览（只允许本人沙箱 uploads/）"""
+    info = _check_auth()
+    if not info:
+        return jsonify({"error": "未登录"}), 401
+    from engine import tool_scope
+    d = tool_scope.sandbox_root(info["user_id"]) / "uploads"
+    base = d.resolve()
+    safe = (d / filename).resolve()
+    if not str(safe).startswith(str(base)):
+        return jsonify({"error": "禁止访问"}), 403
+    if not safe.is_file():
+        return jsonify({"error": "文件不存在"}), 404
+    return send_from_directory(str(base), filename)
+
+
 @app.route("/api/images/<path:filename>")
 def serve_image(filename):
     from engine.image_gen import get_image_dir
@@ -355,43 +372,70 @@ def on_logout():
     emit("auth_result", {"ok": False, "error": "已退出"})
 
 
-# ── 图片上传（WebSocket，绕过 HTTP cookie 认证问题）────
-@socketio.on("upload_image")
-def on_upload_image(data):
-    """通过 WebSocket 上传图片 base64，保存后返回路径"""
+# ── 附件上传（WebSocket，绕过 HTTP cookie 认证问题）────
+_UPLOAD_KINDS = {
+    **{e: "image" for e in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")},
+    **{e: "video" for e in (".mp4", ".mov", ".webm", ".avi", ".mkv")},
+}
+
+
+def _save_web_upload(data: dict) -> dict:
+    """保存聊天附件到当前用户沙箱 uploads/，返回本地路径与类型"""
     info = _check_auth()
     if not info:
         return {"ok": False, "error": "未登录"}
 
     import base64
-    b64_data = data.get("data", "")
-    filename = data.get("filename", "image.jpg")
+    import re as _re
+    from pathlib import Path as _Path
+    from engine import tool_scope
+
+    b64_data = data.get("data", "") or ""
+    filename = data.get("filename") or "file"
     if not b64_data:
         return {"ok": False, "error": "未选择文件"}
 
-    try:
-        from engine.image_gen import get_image_dir
-        from datetime import datetime
-        img_dir = get_image_dir() / "uploads"
-        img_dir.mkdir(parents=True, exist_ok=True)
-        safe_name = f"upload_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{filename}"
-        save_path = img_dir / safe_name
+    ext = _Path(filename).suffix.lower()
+    kind = _UPLOAD_KINDS.get(ext)
+    if not kind:
+        return {"ok": False,
+                "error": f"目前只支持图片和视频（收到 {ext or filename}）"}
 
+    try:
         if "," in b64_data:
             b64_data = b64_data.split(",", 1)[1]
         content = base64.b64decode(b64_data)
-
-        with open(save_path, "wb") as f:
-            f.write(content)
-
-        print(f"[WebChat] 图片已保存: {save_path} ({len(content)} bytes)")
-        return {
-            "ok": True,
-            "image_url": f"/api/images/uploads/{safe_name}",
-            "image_path": str(save_path),
-        }
     except Exception as e:
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": f"文件解码失败: {e}"}
+    if len(content) > 40 * 1024 * 1024:
+        return {"ok": False, "error": "文件不能超过 40MB"}
+
+    upload_dir = tool_scope.sandbox_root(info["user_id"]) / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    safe = _re.sub(r"[^A-Za-z0-9_.-]", "_", filename)[-80:] or f"upload{ext}"
+    name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{safe}"
+    save_path = upload_dir / name
+    save_path.write_bytes(content)
+
+    url = f"/api/uploads/{name}"
+    print(f"[WebChat] 附件已保存: {save_path} ({len(content)} bytes, {kind})")
+    result = {"ok": True, "file_path": str(save_path), "file_kind": kind,
+              "file_url": url, "filename": filename}
+    if kind == "image":
+        result["image_path"] = str(save_path)
+        result["image_url"] = url
+    return result
+
+
+@socketio.on("upload_file")
+def on_upload_file(data):
+    return _save_web_upload(data)
+
+
+@socketio.on("upload_image")
+def on_upload_image(data):
+    """旧接口保留，内部同样落到用户沙箱"""
+    return _save_web_upload(data)
 
 
 @socketio.on("chat:message")
@@ -408,10 +452,16 @@ def on_chat_message(data):
     chat_id = data.get("chat_id", "")
     image_path = data.get("image_path", "").strip()
     image_url = data.get("image_url", "").strip()
+    file_path = data.get("file_path", "").strip()
+    file_kind = (data.get("file_kind", "") or "").strip().lower()
 
-    # 如果有图片，拼接到消息文本中
-    if image_path:
-        message = f"{message} [图片:{image_path}]" if message else f"[图片:{image_path}]"
+    # 如果有附件，拼接到消息文本中（图片/视频/文件）
+    marker_path = file_path or image_path
+    if marker_path:
+        kind = file_kind or ("image" if image_path else "file")
+        tag = {"image": "图片", "video": "视频"}.get(kind, "文件")
+        message = (f"{message} [{tag}:{marker_path}]" if message
+                   else f"[{tag}:{marker_path}]")
 
     if not message:
         return
@@ -446,6 +496,9 @@ def on_chat_message(data):
     }
     if image_url:
         user_msg["image_url"] = image_url
+    if data.get("file_kind") == "video":
+        user_msg["file_url"] = data.get("file_url", "")
+        user_msg["file_name"] = data.get("file_name", "")
     chat["messages"].append(user_msg)
 
     emit("chat:typing", {"chat_id": chat_id})
