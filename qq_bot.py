@@ -33,6 +33,8 @@ from typing import Optional
 
 import requests
 
+from engine import channel_bus
+
 try:
     import websocket  # websocket-client
 except ImportError:  # pragma: no cover
@@ -328,6 +330,11 @@ class QQBot:
         self._thread.start()
         print("[QQBot] QQ 机器人已启动（OneBot 11 / NapCat）")
 
+    def _send_proactive(self, user_id: str, text: str) -> bool:
+        """供 ChannelBus 调用：桌面端不可见时把主动消息发到 QQ"""
+        ret = self._client.send_private(user_id, text)
+        return str(ret.get("status", "")) == "ok" or ret.get("retcode") == 0
+
     def stop(self):
         self._client.stop()
 
@@ -380,6 +387,7 @@ class QQBot:
             return
 
         uid = f"qq_group{group_id}_{user_id}" if kind == "group" else f"qq_{user_id}"
+        channel_bus.remember_target(uid, target)
         self._handle_message(kind, target, user_id, uname, uid, segs, group_ctx)
 
     def _refresh_display_cfg(self):
@@ -1083,9 +1091,13 @@ class QQBot:
         cleaned = image_pat.sub("", cleaned)
         cleaned = video_pat.sub("", cleaned).strip()
 
-        download_dir = Path(__file__).parent / "downloads"
+        from engine import tool_scope
         for m in file_pat.finditer(text):
-            src = download_dir / m.group(1)
+            try:
+                src = tool_scope.resolve_delivery_path(m.group(1))
+            except Exception:
+                cleaned += f"\n（文件丢失：{m.group(1)}）"
+                continue
             if not src.exists():
                 cleaned += f"\n（文件丢失：{m.group(1)}）"
                 continue
@@ -1093,7 +1105,11 @@ class QQBot:
                    "data": {"file": src.resolve().as_uri(), "name": m.group(2)}}
             self._send_group_or_private(kind, target, [seg])
         for m in image_pat.finditer(text):
-            src = download_dir / m.group(1)
+            try:
+                src = tool_scope.resolve_delivery_path(m.group(1))
+            except Exception:
+                cleaned += f"\n（图片丢失：{m.group(1)}）"
+                continue
             if not src.exists():
                 cleaned += f"\n（图片丢失：{m.group(1)}）"
                 continue
@@ -1105,7 +1121,11 @@ class QQBot:
             seg = {"type": "image", "data": {"file": f"base64://{b64}"}}
             self._send_group_or_private(kind, target, [seg])
         for m in video_pat.finditer(text):
-            src = download_dir / m.group(1)
+            try:
+                src = tool_scope.resolve_delivery_path(m.group(1))
+            except Exception:
+                cleaned += f"\n（视频丢失：{m.group(1)}）"
+                continue
             if not src.exists():
                 cleaned += f"\n（视频丢失：{m.group(1)}）"
                 continue

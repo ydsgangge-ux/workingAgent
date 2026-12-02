@@ -243,6 +243,13 @@ def serve_image(filename):
 def download_file(filename):
     """下载生成的文件（Word/PPT/Excel/PDF 等）"""
     from pathlib import Path
+    from engine import tool_scope
+    # 访客文件在 downloads/users/<hash>/，只允许本人下载
+    rel = filename.replace("\\", "/")
+    if rel.startswith("users/"):
+        uid = session.get("user_id") or ""
+        if not rel.startswith(f"users/{tool_scope.person_hash(uid)}/"):
+            return jsonify({"error": "禁止访问"}), 403
     base = Path(__file__).parent / "downloads"
     safe = (base / filename).resolve()
     if not str(safe).startswith(str(base.resolve())):
@@ -491,7 +498,7 @@ def on_chat_message(data):
             _agent,
             user_id,
             message,
-            process_fn=lambda m: _agent.process(m),
+            process_fn=lambda m: _agent.process(m, role="guest"),
             emit_fn=_emit_final,
             on_each=_persist_turn,
         )

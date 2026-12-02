@@ -18,6 +18,8 @@ from pathlib import Path
 
 import requests
 
+from engine import channel_bus
+
 ROOT = Path(__file__).parent
 DOWNLOADS = ROOT / "downloads"
 DOWNLOADS.mkdir(parents=True, exist_ok=True)
@@ -94,6 +96,7 @@ class QQOfficialBot:
             return None
         if not self._hold_lock():
             return None
+        channel_bus.register_sender("qqoff", self._send_proactive)
         threading.Thread(target=lambda: asyncio.run(self._main()),
                          daemon=True).start()
         return self
@@ -220,6 +223,8 @@ class QQOfficialBot:
             return
         route = "groups" if group_id else "users"
         target = group_id or user_openid
+        if user_openid:
+            channel_bus.remember_target(f"qqoff_{user_openid}", f"{route}|{target}")
 
         # 下载附件（图片 / 文件）
         attachments = d.get("attachments") or []
@@ -408,17 +413,12 @@ class QQOfficialBot:
 
     @staticmethod
     def _resolve(name: str):
-        p = Path(name)
-        candidates = [p] if p.is_absolute() else [
-            DOWNLOADS / name, ROOT / name, Path.cwd() / name,
-        ]
-        for c in candidates:
-            try:
-                if c.exists():
-                    return c
-            except Exception:
-                continue
-        return None
+        from engine import tool_scope
+        try:
+            c = tool_scope.resolve_delivery_path(name)
+        except Exception:
+            return None
+        return c if c.exists() else None
 
     # ── 语音回复 ─────────────────────────────────────
     def _should_voice(self, result, event, user_text, uid) -> bool:
@@ -526,6 +526,14 @@ class QQOfficialBot:
                 self._send_text(route, target, msg_id, text), self._loop)
         except Exception as e:
             print(f"[QQOfficial] 确认消息发送失败: {e}")
+
+    def _send_proactive(self, packed: str, text: str) -> bool:
+        """供 ChannelBus 调用：packed = "route|target" """
+        route, _, target = (packed or "").partition("|")
+        if not route or not target or not self._loop:
+            return False
+        self._send_sync(route, target, "", text)
+        return True
 
 
 # ── 便捷入口（main.py 调用）──────────────────────────────

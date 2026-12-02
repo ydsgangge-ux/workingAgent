@@ -22,6 +22,8 @@ from engine.memory_manager import HierarchicalMemoryManager
 from engine.user_profile import UserProfileManager
 from engine.learner import GrowthEngine, FormedCognitionStore
 from engine.auth import AuthManager, AuthState
+from engine import tool_scope
+from engine import proactive
 from engine.identity import uid_channel
 
 
@@ -459,17 +461,14 @@ class ConsciousnessAgent:
 
     def process(self, user_input: str, override_uid: str = "",
                 override_uname: str = "", channel: str = "",
-                extra_context: str = "") -> Dict[str, Any]:
+                extra_context: str = "", role: str = "") -> Dict[str, Any]:
         """完整交互流水线 v3
         override_uid / override_uname: 外部渠道（如企业微信）传入的用户身份覆盖
         channel: 渠道标识（qq/lark/wecom/web），用于注入该渠道可用的表达方式
         extra_context: 只用于本次推理的附加背景（如 QQ 群聊旁听），不写入记忆与历史
+        role: owner=管理员/关联账号（不受限），guest=访客（沙箱+工具白名单），空=自动判断
         """
         interaction_id = str(uuid.uuid4())[:8]
-
-        # 预处理：图片/文件附件
-        user_input, file_context, attachment_path = self._preprocess_attachment(user_input)
-        self._log("输入", user_input[:100])
 
         # 激活与当前话题相关的经历认知（更新 last_activated）
         if self.growth:
@@ -506,6 +505,26 @@ class ConsciousnessAgent:
         prompt_user_name = current_user_name
         if canonical_uid != current_uid:
             prompt_user_name = f"{current_user_name}（与另一账号是同一人，共享记忆）"
+
+        # 记录活跃时间：桌面 / 网页 / QQ / 企微 / 飞书共用同一份，供空闲主动发言判断
+        try:
+            proactive.mark_user_activity(canonical_uid)
+        except Exception:
+            pass
+
+        # ── 工具权限作用域 ──
+        # 管理员/关联账号不受限；未绑定的外部账号按访客处理（独立沙箱+工具白名单）
+        _role = str(role or "").strip().lower()
+        if _role not in ("owner", "guest"):
+            if override_uid:
+                _role = "owner" if canonical_uid != current_uid else "guest"
+            else:
+                _role = "owner"
+        tool_scope.set_scope(_role, canonical_uid)
+
+        # 预处理：图片/文件附件（放在 scope 之后，访客只能读自己的沙箱/统一收件箱）
+        user_input, file_context, attachment_path = self._preprocess_attachment(user_input)
+        self._log("输入", user_input[:100])
 
         # 延迟恢复对话上下文（按主身份合并所有渠道的历史）
         self._restore_recent_conversation(
@@ -913,8 +932,7 @@ class ConsciousnessAgent:
             try:
                 from pathlib import Path as _Path
                 import shutil
-                download_dir = _Path(__file__).parent.parent / "downloads"
-                download_dir.mkdir(parents=True, exist_ok=True)
+                download_dir = tool_scope.delivery_dir()
                 _FILE_TYPES = ("docx", "xlsx", "pptx", "pdf")
                 _IMG_TYPES = ("png", "jpg", "jpeg", "webp", "gif", "image")
                 _VIDEO_TYPES = ("mp4", "mov", "webm", "avi", "mkv", "video")
@@ -930,16 +948,17 @@ class ConsciousnessAgent:
                             shutil.copy2(str(src), str(dst))
                     except Exception:
                         pass  # 已经是目标文件时原样使用
+                    rel = tool_scope.delivery_relpath(src.name)
                     if kind == "img":
-                        tool_result_section += f"\n[image:{src.name}:{src.name}]"
-                        self._log("图片", f"已发布: {src.name}")
+                        tool_result_section += f"\n[image:{rel}:{rel}]"
+                        self._log("图片", f"已发布: {rel}")
                     elif kind == "video":
-                        tool_result_section += f"\n视频已生成：\n[video:{src.name}:{src.name}]"
-                        self._log("视频", f"已发布: {src.name}")
+                        tool_result_section += f"\n视频已生成：\n[video:{rel}:{rel}]"
+                        self._log("视频", f"已发布: {rel}")
                     else:
                         tool_result_section += (
                             f"\n文件已生成，用户可通过以下链接下载："
-                            f"\n[download:{src.name}:{src.name}]"
+                            f"\n[download:{rel}:{src.name}]"
                         )
                         self._log("文件", f"已发布: {src.name}")
 
@@ -1215,6 +1234,17 @@ class ConsciousnessAgent:
         import re
         file_context = ""
         attachment_path = ""
+
+        # 访客只允许预处理自己沙箱或各渠道统一收件箱里的附件，防止通过
+        # [文件:C:\...\config.json] 直接读取宿主机敏感文件
+        if tool_scope.is_guest():
+            def _strip_attachment(m):
+                p = m.group(2).strip()
+                if tool_scope.is_trusted_attachment(p):
+                    return m.group(0)
+                return "（附件路径无权访问）"
+            user_input = re.sub(r'\[(图片|视频|文件):\s*(.+?)\]',
+                                _strip_attachment, user_input)
 
         # 检测图片
         img_match = re.search(r'\[图片:\s*(.+?)\]', user_input)
@@ -1704,8 +1734,11 @@ class ConsciousnessAgent:
         except Exception:
             return fallback
 
-    def proactive_message(self) -> Optional[str]:
-        """主动发起话题，返回消息或 None"""
+    def proactive_message(self, person_id: Optional[str] = None) -> Optional[str]:
+        """主动发起话题，返回消息或 None
+
+        person_id: 指定要发给谁；后台服务在桌面端关闭时用它定位主身份
+        """
         import random
 
         # 最近说过的主动消息（去重用）
@@ -1717,8 +1750,9 @@ class ConsciousnessAgent:
 
         # 1. 记忆里有未完成的事
         try:
-            current_uid = (self.auth.user_id if self.auth and self.auth.is_verified()
-                           else "default")
+            current_uid = (person_id
+                           or (self.auth.user_id if self.auth and self.auth.is_verified()
+                               else "default"))
             uid_scope = current_uid
             if self.identity:
                 uid_scope = self.identity.uid_set(
@@ -1800,8 +1834,11 @@ class ConsciousnessAgent:
         if recent_msgs:
             dedup_hint = "\n\n你最近已经说过这些话，绝对不要重复类似的：\n" + "\n".join(f"- {m}" for m in recent_msgs)
 
+        scene = ("用户现在不在电脑前，你想给他发条消息"
+                 if person_id else
+                 "用户现在开着窗口但沉默了一段时间，你想主动说点什么")
         prompt = f"""你是{self.personality.name}，一个有独特人格的AI。
-用户现在开着窗口但沉默了一段时间，你想主动说点什么。
+{scene}
 
 {self.personality.to_prompt_description()}
 

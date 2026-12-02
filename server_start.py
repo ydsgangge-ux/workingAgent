@@ -15,7 +15,10 @@ server_start.py — workingAgent 服务器独立启动入口
 import sys
 import os
 import json
+import random
 import threading
+import time
+from datetime import datetime
 from pathlib import Path
 
 # ── 修复 Windows 控制台编码（防止 emoji 等 UTF-8 字符导致崩溃）──
@@ -214,10 +217,49 @@ print(f"[就绪] 角色：{agent.personality.name}")
 stats = MemoryStore(DB_FILE).get_stats()
 print(f"[就绪] 记忆库：{stats['total']} 条")
 
-# ── 启动定时任务调度器 ────────────────────────────────────────
+# ── 启动定时任务调度器 + 主动消息（桌面端不在时投递到绑定账号）──────
+from engine import proactive
+
+_owner_uid = (auth.list_users()[0].user_id if auth.list_users() else "")
+
+
+def _deliver_timed_task(task: dict):
+    """定时任务到期：桌面端不在时转发到已绑定账号"""
+    if proactive.desktop_alive():
+        return
+    action = task.get("action", "speak")
+    params = task.get("action_params", {}) or {}
+    content = task.get("content", "")
+
+    if action == "speak":
+        message = params.get("message", content)
+    elif action == "tool":
+        tool_name = params.get("tool_name", "")
+        tool_params = params.get("tool_params", {})
+        try:
+            from engine.tools import execute_tool
+            result = execute_tool(tool_name, tool_params)
+        except Exception as e:
+            print(f"[定时任务] 工具执行失败: {e}")
+            return
+        if not result.get("ok"):
+            return
+        message = f"（定时任务）{result.get('message', f'{tool_name} 执行成功')}"
+    else:
+        return
+
+    if not message:
+        return
+    agent.append_to_history("assistant", f"[定时提醒]{message}")
+    ch = proactive.deliver(_owner_uid, agent.identity, message, kind="timed")
+    print(f"[定时任务] {content[:40]} → {ch or '无可用渠道'}")
+
+
 try:
     from engine.task_scheduler import init_scheduler
-    _task_scheduler = init_scheduler(on_trigger=lambda task: print(f"[定时任务] 触发: {task.get('name','?')}"))
+    _task_scheduler = init_scheduler(
+        on_trigger=_deliver_timed_task,
+        should_run=lambda: not proactive.desktop_alive())
     result = _task_scheduler.catchup_overdue()
     if result["catchup"] > 0 or result["expired"] > 0:
         print(f"[定时任务] 开机补执行: {result['catchup']}个, 过期丢弃: {result['expired']}个")
@@ -225,6 +267,58 @@ try:
     print("[定时任务] 调度器已启动")
 except Exception as e:
     print(f"[定时任务] 调度器启动失败: {e}")
+
+
+def _proactive_loop():
+    """桌面端不在时，空闲 30 分钟后主动找话题并发到绑定账号"""
+    started_at = time.time()
+    wait_minutes = None
+    scheduled_at = 0.0
+    count = 0
+    day = datetime.now().date()
+
+    while True:
+        time.sleep(60)
+        try:
+            if proactive.desktop_alive() or not _owner_uid:
+                wait_minutes = None
+                continue
+            now = datetime.now()
+            if now.hour < 7:          # 夜间不打扰
+                continue
+            if now.date() != day:
+                day = now.date()
+                count = 0
+            if count >= 5:            # 每日上限
+                continue
+
+            last_active = max(started_at, proactive.last_user_activity_ts())
+            idle_minutes = (time.time() - last_active) / 60
+            if idle_minutes < 30:
+                wait_minutes = None
+                continue
+            if wait_minutes is None:
+                wait_minutes = random.randint(1, 30)
+                scheduled_at = time.time()
+                continue
+            if (time.time() - scheduled_at) / 60 < wait_minutes:
+                continue
+
+            wait_minutes = None
+            message = agent.proactive_message(person_id=_owner_uid)
+            if not message:
+                continue
+            agent.append_to_history("assistant", f"[我主动发送的消息]{message}")
+            ch = proactive.deliver(_owner_uid, agent.identity, message,
+                                   kind="proactive")
+            if ch:
+                count += 1
+                print(f"[主动消息] 桌面端不在，已发送到 {ch}: {message[:40]}")
+        except Exception as e:
+            print(f"[主动消息] 检查失败: {e}")
+
+
+threading.Thread(target=_proactive_loop, daemon=True).start()
 
 # ── 手机 WebSocket 服务（外出摄像头）────────────────────────
 try:

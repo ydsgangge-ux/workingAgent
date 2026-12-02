@@ -15,9 +15,11 @@ B 层执行器（升级版）
 import json
 import re
 import threading
+import contextvars
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Dict, Any, Optional, Callable
 from engine.tools import execute_tool, get_all_schemas, get_tool_risk, TOOL_REGISTRY
+from engine import tool_scope
 from engine import tools as _tools
 from engine.plan import parse_plan_text
 from engine.validator import validate_tool_output
@@ -868,7 +870,8 @@ class BLayerExecutor:
                 if s["name"] in allowed
             ]
         # 追加动态工具（LLM之前学会的技能）
-        for name, info in self._dynamic_tools.items():
+        # 访客不暴露动态工具：它们本质是自动生成的代码，无法逐个审计
+        for name, info in ({} if tool_scope.is_guest() else self._dynamic_tools).items():
             if allowed is not None and name not in allowed:
                 continue
             schemas.append({
@@ -1040,7 +1043,13 @@ class BLayerExecutor:
         if parallel and len(parallel) > 1:
             with ThreadPoolExecutor(
                     max_workers=min(max_workers, len(parallel))) as ex:
-                list(ex.map(_worker, parallel))
+                # 每个任务复制一份当前 contextvars，否则 worker 线程拿不到访客 scope
+                futures = []
+                for p in parallel:
+                    ctx = contextvars.copy_context()
+                    futures.append(ex.submit(ctx.run, _worker, p))
+                for f in futures:
+                    f.result()
         else:
             for p in parallel:
                 _worker(p)
@@ -1084,8 +1093,9 @@ class BLayerExecutor:
     def _build_system_prompt(self, context: str, extra_plan: str = "",
                              only_tools: Optional[List[str]] = None,
                              required_tool: Optional[str] = None) -> str:
+        names = only_tools or self.allowed_tools or list(TOOL_REGISTRY.keys())
         tools_list = ", ".join(
-            name for name in (only_tools or self.allowed_tools or list(TOOL_REGISTRY.keys()))
+            name for name in names if tool_scope.is_tool_allowed(name)
         )
         if only_tools:
             tools_list = f"【强制只用这些工具】{tools_list}"

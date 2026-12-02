@@ -454,6 +454,14 @@ class AGIApp:
         self._idle_timer.timeout.connect(self._check_proactive)
         self._idle_timer.start(60_000)  # 每 60 秒检查一次
 
+        # ── 桌面心跳（后台服务据此避让，避免两边重复发言）──
+        from engine import proactive
+        proactive.touch_desktop_heartbeat()
+        self._heartbeat_timer = QTimer()
+        self._heartbeat_timer.timeout.connect(proactive.touch_desktop_heartbeat)
+        self._heartbeat_timer.start(30_000)
+        self.app.aboutToQuit.connect(proactive.clear_desktop_heartbeat)
+
         # ── 图片生成定时器（每 5 分钟检查一次）──────────
         self._image_timer = QTimer()
         self._image_timer.timeout.connect(self._check_image_gen)
@@ -643,6 +651,7 @@ class AGIApp:
             )
         else:
             self.tray.notify("⏰ 定时提醒", message)
+            self._forward_to_channels(message, "timed")
 
     def _refresh_simlife_float(self):
         """定时刷新悬浮窗 SimLife 状态面板"""
@@ -687,12 +696,16 @@ class AGIApp:
             pass
 
     def _check_proactive(self):
-        """每分钟检查是否该主动发言"""
+        """每分钟检查是否该主动发言（窗口不可见时转发到绑定的手机账号）"""
         if not self.agent:
             return
-        # 主窗口或悬浮窗至少有一个可见
+        from engine import proactive
+        # 主窗口和悬浮窗都隐藏：只有在有绑定渠道可转发时才继续
         if not self.main_win.isVisible() and not self.float_win.isVisible():
-            return
+            uid = proactive.owner_person_id(self.agent.auth)
+            if not proactive.has_channel_delivery(
+                    uid, getattr(self.agent, "identity", None)):
+                return
 
         # SimLife 睡觉时不主动发言
         if self._is_simlife_sleeping():
@@ -706,7 +719,9 @@ class AGIApp:
         if self._proactive_count_today >= 5:
             return
 
-        idle_minutes = (time.time() - self._last_chat_time) / 60
+        idle_minutes = (time.time() - max(
+            self._last_chat_time,
+            proactive.last_user_activity_ts())) / 60
 
         # 空闲不足30分钟，重置计划
         if idle_minutes < 30:
@@ -775,8 +790,24 @@ class AGIApp:
                 message, meta={"proactive": True}
             )
         else:
-            # 两个窗口都不可见，用托盘通知
+            # 两个窗口都不可见：托盘提示 + 转发到绑定的手机账号
             self.tray.notify("AGI 主动消息", message)
+            self._forward_to_channels(message, "proactive")
+
+    def _forward_to_channels(self, message: str, kind: str):
+        """桌面端不可见时，按固定优先级把消息转发到已绑定的外部账号"""
+        if not self.agent or not message:
+            return
+        from engine import proactive
+        uid = proactive.owner_person_id(self.agent.auth)
+        identity = getattr(self.agent, "identity", None)
+
+        def _run():
+            ch = proactive.deliver(uid, identity, message, kind=kind)
+            if ch:
+                print(f"[转发] 桌面不可见，已发送到 {ch}: {message[:40]}")
+
+        threading.Thread(target=_run, daemon=True).start()
 
     def _on_proactive_replied(self, proactive_msg: str, user_reply: str):
         """主动消息被回复：设标记，让 process() 存储时前面多拼一句"""

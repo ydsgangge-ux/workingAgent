@@ -30,9 +30,12 @@ CATCHUP_MAX_HOURS = 2
 class TaskScheduler:
     """定时任务调度器"""
 
-    def __init__(self, on_trigger: Optional[Callable[[Dict], None]] = None):
+    def __init__(self, on_trigger: Optional[Callable[[Dict], None]] = None,
+                 should_run: Optional[Callable[[], bool]] = None):
         self._tasks: List[Dict] = []
         self._on_trigger = on_trigger
+        # 返回 False 时把到期任务顺延 60 秒，让另一个进程（桌面端）去投递
+        self._should_run = should_run
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._wakeup = threading.Event()
@@ -188,6 +191,7 @@ class TaskScheduler:
     def _check_and_fire(self):
         now = datetime.now()
         fired = []
+        deferred = False
         for task in self._tasks:
             if task["status"] != "pending":
                 continue
@@ -196,12 +200,16 @@ class TaskScheduler:
             except (ValueError, KeyError):
                 continue
             if now >= trigger_dt:
+                if self._should_run and not self._should_run():
+                    task["trigger_time"] = (now + timedelta(seconds=60)).isoformat()
+                    deferred = True
+                    continue
                 fired.append(task)
 
         for task in fired:
             self._fire_task(task)
 
-        if fired:
+        if fired or deferred:
             self._save()
 
     def _next_occurrence(self, task: Dict) -> Optional[datetime]:
@@ -221,6 +229,8 @@ class TaskScheduler:
 
     def catchup_overdue(self):
         """开机补执行：扫描过期未执行的任务，2小时内的补执行，超时的标记过期"""
+        if self._should_run and not self._should_run():
+            return {"catchup": 0, "expired": 0}
         now = datetime.now()
         overdue = []
         expired = []
@@ -305,7 +315,9 @@ def get_scheduler() -> TaskScheduler:
     return _scheduler_instance
 
 
-def init_scheduler(on_trigger: Callable[[Dict], None]) -> TaskScheduler:
+def init_scheduler(on_trigger: Callable[[Dict], None],
+                   should_run: Optional[Callable[[], bool]] = None) -> TaskScheduler:
     global _scheduler_instance
-    _scheduler_instance = TaskScheduler(on_trigger=on_trigger)
+    _scheduler_instance = TaskScheduler(on_trigger=on_trigger,
+                                        should_run=should_run)
     return _scheduler_instance

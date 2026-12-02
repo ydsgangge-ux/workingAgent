@@ -181,8 +181,11 @@ async def chat(req: ChatRequest, current: dict = Depends(_get_current_user)):
             chat._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='agi-chat')
         loop   = asyncio.get_event_loop()
         print(f"[chat] 开始处理: {msg[:50]}", flush=True)
+        # 管理员不受限；普通网页账号按访客处理（独立沙箱 + 工具白名单）
+        _chat_role = "owner" if user_id in _get_admin_user_ids() else "guest"
         result = await asyncio.wait_for(
-            loop.run_in_executor(chat._pool, _agent.process, msg),
+            loop.run_in_executor(chat._pool,
+                                 lambda: _agent.process(msg, role=_chat_role)),
             timeout=120
         )
         print(f"[chat] 处理完成", flush=True)
@@ -1010,9 +1013,17 @@ def _get_download_dir() -> Path:
 
 
 @app.get("/api/download/{filename:path}")
-async def download_file(filename: str):
+async def download_file(filename: str, current: dict = Depends(_get_current_user)):
     """下载生成的文件（Word/PPT/Excel/PDF 等）"""
     from fastapi.responses import FileResponse as FR
+    from engine import tool_scope
+    # 访客文件放在 downloads/users/<hash>/ 下，只允许本人（或管理员）下载
+    if filename.replace("\\", "/").startswith("users/"):
+        uid = current.get("user_id", "")
+        if uid not in _get_admin_user_ids():
+            expected = f"users/{tool_scope.person_hash(uid)}/"
+            if not filename.replace("\\", "/").startswith(expected):
+                raise HTTPException(status_code=403, detail="禁止访问")
     safe_path = _get_download_dir() / filename
     # 安全校验：防止路径穿越
     try:
@@ -1970,6 +1981,8 @@ async function init(){
       PROVIDERS.llm=d.llm||{};
       PROVIDERS.vision=d.vision||{};
       PROVIDERS.tts=d.tts||d.tts_voices||[];
+      PROVIDERS.tts_mimo_models=d.tts_mimo_models||[];
+      PROVIDERS.tts_mimo_voices=d.tts_mimo_voices||[];
     }
   }catch(e){}
   await checkAuth();

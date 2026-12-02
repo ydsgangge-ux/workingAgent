@@ -20,6 +20,7 @@ import urllib.request
 import urllib.parse
 from pathlib import Path
 from engine.db_guard import guarded_connect
+from engine import tool_scope
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -117,7 +118,7 @@ def register_tool(name: str, description: str, parameters: dict, risk: str = "lo
 )
 def read_file(path: str, encoding: str = "utf-8") -> Dict:
     try:
-        path = os.path.expanduser(path)
+        path = tool_scope.resolve_tool_path(path, "workspace")
         with open(path, "r", encoding=encoding, errors="replace") as f:
             content = f.read()
         size = len(content)
@@ -215,7 +216,7 @@ def _get_bridge():
 def search_in_file(path: str, keyword: str, encoding: str = "utf-8",
                    context_lines: int = 3) -> Dict:
     try:
-        path = os.path.expanduser(path)
+        path = tool_scope.resolve_tool_path(path, "workspace")
         with open(path, "r", encoding=encoding, errors="replace") as f:
             lines = f.readlines()
 
@@ -265,12 +266,16 @@ def search_in_file(path: str, keyword: str, encoding: str = "utf-8",
 def write_file(path: str, content: str, append: bool = False) -> Dict:
     try:
         path = path.strip()
-        # 只给文件名（没有路径分隔符）时，默认落到 AI 草稿工作区（项目内 ai_notes/）
-        if not any(c in path for c in ["/", "\\", ":"]):
-            scratch = _ai_scratch_dir()
-            path = str(scratch / path)
-        path = os.path.expanduser(path)
-        abs_path = os.path.abspath(path)
+        if tool_scope.is_guest():
+            # 访客：相对路径一律落到自己的 workspace，绝对路径必须已在沙箱内
+            abs_path = tool_scope.resolve_tool_path(path, "workspace")
+        else:
+            # 只给文件名（没有路径分隔符）时，默认落到 AI 草稿工作区（项目内 ai_notes/）
+            if not any(c in path for c in ["/", "\\", ":"]):
+                scratch = _ai_scratch_dir()
+                path = str(scratch / path)
+            path = os.path.expanduser(path)
+            abs_path = os.path.abspath(path)
         os.makedirs(os.path.dirname(abs_path), exist_ok=True)
         mode = "a" if append else "w"
         with open(abs_path, mode, encoding="utf-8") as f:
@@ -296,10 +301,10 @@ def write_file(path: str, content: str, append: bool = False) -> Dict:
 )
 def list_directory(path: str = ".", pattern: str = "*") -> Dict:
     try:
-        path = os.path.expanduser(path)
         # "." should resolve to the project directory, not CWD
         if path in (".", "./"):
-            path = str(_get_app_dir())
+            path = str(_get_app_dir()) if not tool_scope.is_guest() else "."
+        path = tool_scope.resolve_tool_path(path, "workspace")
         entries = []
         for item in sorted(Path(path).glob(pattern)):
             stat = item.stat()
@@ -326,9 +331,9 @@ def list_directory(path: str = ".", pattern: str = "*") -> Dict:
 )
 def search_files(keyword: str, directory: str = ".", file_pattern: str = "*") -> Dict:
     try:
-        directory = os.path.expanduser(directory)
         if directory in (".", "./"):
-            directory = str(_get_app_dir())
+            directory = str(_get_app_dir()) if not tool_scope.is_guest() else "."
+        directory = tool_scope.resolve_tool_path(directory, "workspace")
         # Safety: prevent searching system directories
         abs_dir = Path(directory).resolve()
         blocked = {"C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)",
@@ -879,6 +884,12 @@ def fetch_url(url: str, max_chars: int = 8000) -> Dict:
             "content": text[:max_chars],
             "total_length": len(text),
             "engine": "DeepSeek Fetch",
+        }
+    if tool_scope.is_guest():
+        # 访客不走本地回退，避免访问内网/回环地址；只允许模型厂商原生抓取
+        return {
+            "ok": False,
+            "error": "访客仅支持模型原生网页抓取；当前模型未提供该能力，或抓取失败",
         }
     try:
         req = urllib.request.Request(
@@ -3027,6 +3038,8 @@ def execute_tool(name: str, params: dict, user_input: str = "") -> Dict:
     """执行指定工具，返回结果。user_input 用于传递用户原始消息（供工具内部判断上下文）"""
     if name not in TOOL_REGISTRY:
         return {"ok": False, "error": f"工具 '{name}' 不存在"}
+    if not tool_scope.is_tool_allowed(name):
+        return {"ok": False, "error": f"当前账号无权使用工具 '{name}'"}
     try:
         func = TOOL_REGISTRY[name]["function"]
         # 注入用户原始消息到函数属性，供 generate_image_comfy 等工具使用
@@ -3045,18 +3058,20 @@ def get_tool_risk(name: str) -> str:
 
 
 def get_all_schemas() -> List[Dict]:
-    """获取所有工具的 schema，用于传给 LLM"""
-    return [info["schema"] for info in TOOL_REGISTRY.values()]
+    """获取当前作用域允许的工具 schema，用于传给 LLM"""
+    schemas = [info["schema"] for info in TOOL_REGISTRY.values()]
+    return tool_scope.filter_schemas(schemas)
 
 
 def get_schemas_by_risk(max_risk: str = "high") -> List[Dict]:
     """按风险等级过滤工具"""
     risk_order = {"low": 0, "medium": 1, "high": 2}
     max_level = risk_order.get(max_risk, 2)
-    return [
+    schemas = [
         info["schema"] for info in TOOL_REGISTRY.values()
         if risk_order.get(info["risk"], 0) <= max_level
     ]
+    return tool_scope.filter_schemas(schemas)
 
 # ═══════════════════════════════════════════════════
 # 工具自检（检测依赖库是否安装）
@@ -3196,6 +3211,7 @@ def self_test(tool_name: str = None) -> List[Dict]:
 )
 def read_office(path: str) -> Dict:
     from engine.office_tools import read_office_file
+    path = tool_scope.resolve_tool_path(path, "uploads")
     result = read_office_file(path)
     if result.get("ok"):
         text = result.get("text", "")
@@ -3218,7 +3234,7 @@ def read_office(path: str) -> Dict:
 )
 def create_word(path: str, content: str, title: str = "") -> Dict:
     from engine.office_tools import create_docx
-    return create_docx(path, content, title)
+    return create_docx(tool_scope.resolve_output_path(path), content, title)
 
 
 @register_tool(
@@ -3237,7 +3253,7 @@ def create_excel(path: str, data: str, sheet_name: str = "Sheet1") -> Dict:
         parsed = json.loads(data)
     except Exception:
         return {"ok": False, "error": "data 必须是有效的 JSON 二维数组"}
-    return create_xlsx(path, parsed, sheet_name)
+    return create_xlsx(tool_scope.resolve_output_path(path), parsed, sheet_name)
 
 
 @register_tool(
@@ -3260,7 +3276,10 @@ def create_excel(path: str, data: str, sheet_name: str = "Sheet1") -> Dict:
 )
 def create_ppt(path: str, slides_json: str = "", code: str = "") -> Dict:
     from engine.office_tools import create_pptx, create_ppt_from_code
+    # code 分支会执行 Python，访客一律拒绝（白名单里也没有 create_ppt，这里再兜一层）
     if code and code.strip():
+        if tool_scope.is_guest():
+            return {"ok": False, "error": "访客不能使用代码方式生成 PPT"}
         return create_ppt_from_code(path, code)
     try:
         slides = json.loads(slides_json) if slides_json and slides_json.strip() else []
@@ -3268,7 +3287,7 @@ def create_ppt(path: str, slides_json: str = "", code: str = "") -> Dict:
         return {"ok": False, "error": "slides_json 必须是有效的 JSON 数组"}
     if not slides:
         return {"ok": False, "error": "请提供 code 或非空的 slides_json 之一"}
-    return create_pptx(path, slides)
+    return create_pptx(tool_scope.resolve_output_path(path), slides)
 
 
 @register_tool(
@@ -3283,7 +3302,7 @@ def create_ppt(path: str, slides_json: str = "", code: str = "") -> Dict:
 )
 def create_pdf_file(path: str, content: str, title: str = "") -> Dict:
     from engine.office_tools import create_pdf
-    return create_pdf(path, content, title)
+    return create_pdf(tool_scope.resolve_output_path(path), content, title)
 
 
 @register_tool(
@@ -3305,6 +3324,7 @@ def create_pdf_file(path: str, content: str, title: str = "") -> Dict:
 def annotate_pdf_tool(path: str, pages: str = "all",
                       marks: str = "[]", title: str = "") -> Dict:
     from engine import pdf_annotate
+    path = tool_scope.resolve_tool_path(path, "uploads")
     try:
         parsed_marks = json.loads(marks) if marks and marks.strip() else []
         if not isinstance(parsed_marks, list):

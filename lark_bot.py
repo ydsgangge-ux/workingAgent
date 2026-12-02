@@ -25,6 +25,8 @@ from typing import Optional
 
 import requests
 
+from engine import channel_bus
+
 
 def _load_lark_config() -> dict:
     """读取飞书配置
@@ -283,6 +285,10 @@ class LarkBot:
 
         self._http = FeishuHttp(self._app_id, self._secret, self._base_url)
 
+        # 供 ChannelBus 主动发消息（桌面端不在时转发到飞书）
+        channel_bus.register_sender(
+            "lark", lambda target, text: self._http.send_text(target, text))
+
         def on_message(data: lark.im.v1.P2ImMessageReceiveV1):
             """收到消息 → 另起线程处理（长连接需 3 秒内返回，否则会重推）"""
             try:
@@ -343,6 +349,8 @@ class LarkBot:
 
     def _handle(self, message_id, chat_id, message_type, content, sender_id):
         key = f"lark:{sender_id or chat_id}"
+        if sender_id:
+            channel_bus.remember_target(f"lark_{sender_id}", chat_id)
         text = (content.get("text") or "").strip() if message_type == "text" else ""
 
         # ① 高风险操作确认：y / n 优先消费
@@ -512,11 +520,15 @@ class LarkBot:
         cleaned = image_pat.sub("", cleaned)
         cleaned = video_pat.sub("", cleaned).strip()
 
-        download_dir = Path(__file__).parent / "downloads"
+        from engine import tool_scope
         # 文件附件（原逻辑）
         for m in file_pat.finditer(text):
             file_name = m.group(1)
-            src = download_dir / file_name
+            try:
+                src = tool_scope.resolve_delivery_path(file_name)
+            except Exception:
+                cleaned += f"\n（文件丢失：{file_name}）"
+                continue
             if not src.exists():
                 print(f"[LarkBot] 待发送文件不存在: {src}")
                 cleaned += f"\n（文件丢失：{file_name}）"
@@ -529,7 +541,11 @@ class LarkBot:
         # 图片消息（多图连发）
         for m in image_pat.finditer(text):
             file_name = m.group(1)
-            src = download_dir / file_name
+            try:
+                src = tool_scope.resolve_delivery_path(file_name)
+            except Exception:
+                cleaned += f"\n（图片丢失：{file_name}）"
+                continue
             if not src.exists():
                 print(f"[LarkBot] 待发送图片不存在: {src}")
                 cleaned += f"\n（图片丢失：{file_name}）"
@@ -542,7 +558,11 @@ class LarkBot:
         # 视频（作为文件消息发送）
         for m in video_pat.finditer(text):
             file_name = m.group(1)
-            src = download_dir / file_name
+            try:
+                src = tool_scope.resolve_delivery_path(file_name)
+            except Exception:
+                cleaned += f"\n（视频丢失：{file_name}）"
+                continue
             if not src.exists():
                 print(f"[LarkBot] 待发送视频不存在: {src}")
                 cleaned += f"\n（视频丢失：{file_name}）"

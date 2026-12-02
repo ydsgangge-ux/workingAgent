@@ -28,6 +28,8 @@ from pathlib import Path
 
 from wecom_aibot_sdk import WSClient, generate_req_id
 
+from engine import channel_bus
+
 ROOT = Path(__file__).parent
 DOWNLOADS = ROOT / "downloads"
 DOWNLOADS.mkdir(parents=True, exist_ok=True)
@@ -172,6 +174,9 @@ class WecomBot:
         )
         # SDK 新旧版本媒体接口不同：0.1.x 传文件路径，1.x 传 bytes + media_id
         self._media_api = self._detect_media_api()
+
+        # 供 ChannelBus 主动发消息（桌面端不在时转发到企微）
+        channel_bus.register_sender("wecom", self._send_proactive)
 
         # ── 注册事件回调 ──
         async def on_text(frame):
@@ -347,6 +352,8 @@ class WecomBot:
         wecom_uid = from_user.get("userid", "") if isinstance(from_user, dict) else ""
         print(f"[WecomBot] 收到消息: {(display_text or content)[:80]}")
         print(f"[WecomBot]  来自={wecom_uid}  chatid={chatid}  msgid={msgid}")
+        if wecom_uid and chatid:
+            channel_bus.remember_target(f"wecom_{wecom_uid}", chatid)
 
         # 高风险操作确认优先：y / n 直接回复，不再进入 agent
         if wecom_uid:
@@ -478,19 +485,12 @@ class WecomBot:
 
     @staticmethod
     def _resolve_artifact(name: str):
-        p = Path(name)
-        candidates = [p] if p.is_absolute() else [
-            DOWNLOADS / name,
-            ROOT / name,
-            Path.cwd() / name,
-        ]
-        for c in candidates:
-            try:
-                if c.exists():
-                    return c
-            except Exception:
-                continue
-        return None
+        from engine import tool_scope
+        try:
+            c = tool_scope.resolve_delivery_path(name)
+        except Exception:
+            return None
+        return c if c.exists() else None
 
     async def _reply_media(self, frame, kind: str, name: str, display: str):
         """把智能体产物作为真实图片/文件/视频回复"""
@@ -719,3 +719,20 @@ class WecomBot:
             )
         except Exception as e:
             print(f"[WecomBot] 确认消息发送失败: {e}")
+
+    def _send_proactive(self, chatid: str, text: str) -> bool:
+        """供 ChannelBus 调用：主动消息（非回复）投递到企微"""
+        if not self._loop or not self._client:
+            return False
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self._client.send_message(chatid, {
+                    "msgtype": "text",
+                    "text": {"content": text},
+                }),
+                self._loop,
+            )
+            return True
+        except Exception as e:
+            print(f"[WecomBot] 主动发送失败: {e}")
+            return False
