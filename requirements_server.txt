@@ -20,6 +20,16 @@ openai>=1.0.0
 httpx>=0.25.0
 requests>=2.31.0
 
+# ── 办公文档 / PDF（create_word/excel/ppt/pdf、read_office 依赖）──
+python-docx>=1.1.0
+openpyxl>=3.1.0
+python-pptx>=0.6.23
+reportlab>=4.0.0
+pdfplumber>=0.10.0
+pypdf>=3.17.0
+PyMuPDF>=1.23.0
+yfinance>=0.2.40
+
 # ── 语音合成（TTS）──
 edge-tts>=6.1.0
 

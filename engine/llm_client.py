@@ -143,7 +143,11 @@ class OpenAICompatClient:
         except urllib.error.URLError as e:
             raise RuntimeError(f"Network error: {e.reason}")
 
-        return data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        content = (choice.get("message") or {}).get("content") or ""
+        if (choice.get("finish_reason") or "") == "length":
+            print(f"[LLM] ⚠️ 输出达到 max_tokens={max_tokens} 被截断（{use_model}）")
+        return content
 
 
 # ── DeepSeek（V4 默认开启思考）─────────────────────────────────────────
@@ -270,6 +274,23 @@ class MiMoClient(OpenAICompatClient):
         super().__init__(api_key,
                          "https://api.xiaomimimo.com/v1",
                          model)
+
+    def _build_thinking_params(self, thinking: Optional[bool],
+                               thinking_effort: Optional[str],
+                               thinking_budget: Optional[int]) -> Dict:
+        """MiMo 默认开启思考；显式关闭时必须真的发 disabled
+
+        否则隐藏思考会先吃掉 max_tokens，短回复（感知/存储/主动消息）
+        还没轮到输出文字就已经 finish_reason=length。
+        """
+        if thinking is False:
+            return {"thinking": {"type": "disabled"}}
+        if thinking is True:
+            params: Dict = {"thinking": {"type": "enabled"}}
+            if thinking_budget:
+                params["thinking"]["budget_tokens"] = int(thinking_budget)
+            return params
+        return {}
 
 
 # ── Anthropic Claude ──────────────────────────────────────────────────

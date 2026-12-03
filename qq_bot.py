@@ -235,12 +235,15 @@ class OneBotClient:
         )
         while not self._stop.is_set():
             try:
-                self._app.run_forever(reconnect=5, ping_interval=30, ping_timeout=10)
+                # 不使用 reconnect 参数：首次连接被拒时它不会重试，
+                # 由外层循环负责固定间隔重连（NapCat 后启动也能自动连上）
+                self._app.run_forever(ping_interval=30, ping_timeout=10)
             except Exception as e:
                 print(f"[QQBot] 运行异常: {e}")
             if self._stop.is_set():
                 break
-            time.sleep(3)
+            print("[QQBot] 连接已断开，5 秒后重连…")
+            self._stop.wait(5)
 
     def stop(self):
         self._stop.set()
@@ -348,8 +351,9 @@ class QQBot:
                 b64 = base64.b64encode(src.read_bytes()).decode()
                 seg = {"type": "image", "data": {"file": f"base64://{b64}"}}
             else:
+                b64 = base64.b64encode(src.read_bytes()).decode()
                 seg = {"type": "file",
-                       "data": {"file": src.resolve().as_uri(), "name": src.name}}
+                       "data": {"file": f"base64://{b64}", "name": src.name}}
             ret = self._client.send_private(user_id, [seg])
             return str(ret.get("status", "")) == "ok" or ret.get("retcode") == 0
         except Exception as e:
@@ -953,7 +957,9 @@ class QQBot:
 
         try:
             src = Path(path).resolve()
-            seg = {"type": "record", "data": {"file": src.as_uri()}}
+            # NapCat 在 Docker 里读不到宿主机绝对路径，统一用 base64 直传
+            b64 = base64.b64encode(src.read_bytes()).decode()
+            seg = {"type": "record", "data": {"file": f"base64://{b64}"}}
             segs = []
             if at_user:
                 segs += [{"type": "at", "data": {"qq": str(at_user)}},
@@ -968,11 +974,12 @@ class QQBot:
             # 语音段不被支持时退回文件发送
             print(f"[QQBot] 语音段发送失败，改发文件: {r}")
             seg = {"type": "file",
-                   "data": {"file": src.as_uri(), "name": src.name}}
+                   "data": {"file": f"base64://{b64}", "name": src.name}}
             r2 = self._send_group_or_private(kind, target, [seg])
             if (r2 or {}).get("status") == "ok":
                 self._last_voice[user_id] = time.time()
                 return True
+            print(f"[QQBot] 语音文件也发送失败: {r2}")
         except Exception as e:
             print(f"[QQBot] 语音发送异常: {e}")
         return False
@@ -1122,9 +1129,17 @@ class QQBot:
             if not src.exists():
                 cleaned += f"\n（文件丢失：{m.group(1)}）"
                 continue
+            try:
+                b64 = base64.b64encode(src.read_bytes()).decode()
+            except Exception as e:
+                cleaned += f"\n（文件读取失败：{e}）"
+                continue
             seg = {"type": "file",
-                   "data": {"file": src.resolve().as_uri(), "name": m.group(2)}}
-            self._send_group_or_private(kind, target, [seg])
+                   "data": {"file": f"base64://{b64}", "name": m.group(2)}}
+            r = self._send_group_or_private(kind, target, [seg])
+            if (r or {}).get("status") != "ok":
+                print(f"[QQBot] 文件发送失败: {r}")
+                cleaned += f"\n（文件发送失败：{m.group(2)}）"
         for m in image_pat.finditer(text):
             try:
                 src = tool_scope.resolve_delivery_path(m.group(1))
@@ -1140,7 +1155,10 @@ class QQBot:
                 cleaned += f"\n（图片读取失败：{e}）"
                 continue
             seg = {"type": "image", "data": {"file": f"base64://{b64}"}}
-            self._send_group_or_private(kind, target, [seg])
+            r = self._send_group_or_private(kind, target, [seg])
+            if (r or {}).get("status") != "ok":
+                print(f"[QQBot] 图片发送失败: {r}")
+                cleaned += f"\n（图片发送失败：{m.group(2)}）"
         for m in video_pat.finditer(text):
             try:
                 src = tool_scope.resolve_delivery_path(m.group(1))
@@ -1150,16 +1168,23 @@ class QQBot:
             if not src.exists():
                 cleaned += f"\n（视频丢失：{m.group(1)}）"
                 continue
-            seg = {"type": "video",
-                   "data": {"file": src.resolve().as_uri(), "name": m.group(2)}}
             try:
-                self._send_group_or_private(kind, target, [seg])
+                b64 = base64.b64encode(src.read_bytes()).decode()
             except Exception as e:
+                cleaned += f"\n（视频读取失败：{e}）"
+                continue
+            seg = {"type": "video",
+                   "data": {"file": f"base64://{b64}", "name": m.group(2)}}
+            r = self._send_group_or_private(kind, target, [seg])
+            if (r or {}).get("status") != "ok":
                 # 视频段不被支持时，退回普通文件发送
-                print(f"[QQBot] 视频段发送失败，改发文件: {e}")
+                print(f"[QQBot] 视频段发送失败，改发文件: {r}")
                 seg = {"type": "file",
-                       "data": {"file": src.resolve().as_uri(), "name": m.group(2)}}
-                self._send_group_or_private(kind, target, [seg])
+                       "data": {"file": f"base64://{b64}", "name": m.group(2)}}
+                r2 = self._send_group_or_private(kind, target, [seg])
+                if (r2 or {}).get("status") != "ok":
+                    print(f"[QQBot] 视频文件也发送失败: {r2}")
+                    cleaned += f"\n（视频发送失败：{m.group(2)}）"
         return cleaned
 
     def _send_group_or_private(self, kind: str, target: str, segs: list):

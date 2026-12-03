@@ -12,7 +12,7 @@ import uuid
 import re
 import threading
 from typing import Dict, Any, Optional, List
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from engine.models import (
     PersonalityCore, EmotionState, EmotionType, MemoryModality, MemoryLevel
@@ -456,6 +456,35 @@ class ConsciousnessAgent:
             if delta.seconds >= 3600:
                 return f"（距离上次和你聊天已经过去 {delta.seconds//3600} 小时 {delta.seconds%3600//60} 分钟了）"
             return f"（距离上次和你聊天已经过去 {delta.seconds//60} 分钟了）"
+        except Exception:
+            return ""
+
+    def _recent_proactive_context(self, uid: str, max_age_min: int = 30) -> str:
+        """取最近一条主动消息，供手机端回复时自动关联
+
+        桌面端有“已回复”勾选会显式设置 _proactive_context；
+        QQ/企微/飞书没有勾选，用时间窗口兜底，避免记忆里只剩一句“好啊”。
+        """
+        try:
+            history = self._get_history(uid)
+            cutoff = datetime.now() - timedelta(minutes=max_age_min)
+            for msg in reversed(history[-8:]):
+                role = msg.get("role")
+                if role == "user":
+                    return ""   # 主动消息之后已有用户发言，说明关联过了
+                if role != "assistant":
+                    continue
+                content = (msg.get("content") or "").strip()
+                if not content.startswith("[我主动发送的消息]"):
+                    continue
+                try:
+                    ts = datetime.fromisoformat(msg.get("ts", ""))
+                except Exception:
+                    return ""
+                if ts < cutoff:
+                    return ""
+                return content.replace("[我主动发送的消息]", "", 1).strip()
+            return ""
         except Exception:
             return ""
 
@@ -933,7 +962,8 @@ class ConsciousnessAgent:
                 from pathlib import Path as _Path
                 import shutil
                 download_dir = tool_scope.delivery_dir()
-                _FILE_TYPES = ("docx", "xlsx", "pptx", "pdf")
+                _FILE_TYPES = ("docx", "xlsx", "pptx", "pdf", "txt", "md",
+                               "csv", "json", "html", "zip")
                 _IMG_TYPES = ("png", "jpg", "jpeg", "webp", "gif", "image")
                 _VIDEO_TYPES = ("mp4", "mov", "webm", "avi", "mkv", "video")
 
@@ -968,6 +998,9 @@ class ConsciousnessAgent:
                         continue
                     file_path = step_result.get("path", "")
                     file_type = step_result.get("type", "") or ""
+                    # write_file 等工具不返回 type，按扩展名推断，避免文件不被交付
+                    if not file_type and file_path:
+                        file_type = _Path(str(file_path)).suffix.lower().lstrip(".")
                     images = step_result.get("images", []) or []
                     if file_path and file_type in _FILE_TYPES:
                         _publish(file_path, "file")
@@ -1120,9 +1153,15 @@ class ConsciousnessAgent:
             proactive_prefix = getattr(self, '_proactive_context', None) or ""
             if proactive_prefix:
                 self._proactive_context = None
+            elif channel in ("qq", "wecom", "lark", "qqoff"):
+                # 移动端没有“已回复”勾选，按时间窗口自动关联最近一条主动消息
+                proactive_prefix = (
+                    self._recent_proactive_context(canonical_uid)
+                    or self._recent_proactive_context(current_uid)
+                )
             raw_conversation = (
-                f"{self.personality.name}（主动）：{proactive_prefix}\n\n"
-                f"{current_user_name}：{user_input}\n\n"
+                f"【背景】{self.personality.name}此前主动说过：{proactive_prefix}\n\n"
+                f"{current_user_name}随后发来：{user_input}\n\n"
                 f"{self.personality.name}：{response}"
             ) if proactive_prefix else (
                 f"{current_user_name}：{user_input}\n\n"
@@ -1700,7 +1739,7 @@ class ConsciousnessAgent:
         messages.append({"role": "user", "content": prompt})
         return self.b.generate(
             prompt, system=system_text, messages=messages,
-            max_tokens=1200, temperature=0.75, thinking=False)
+            max_tokens=4096, temperature=0.75, thinking=False)
 
     def _parse_json(self, raw: str, fallback: Dict) -> Dict:
         try:
@@ -1860,7 +1899,7 @@ class ConsciousnessAgent:
 直接输出要说的话，或者null。"""
 
         try:
-            result = self.b.generate(prompt, max_tokens=100, temperature=1.0, thinking=False)
+            result = self.b.generate(prompt, max_tokens=600, temperature=1.0, thinking=False)
             result = result.strip()
             if not result or "null" in result.lower():
                 return None

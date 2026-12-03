@@ -360,10 +360,27 @@ async def save_config(req: ConfigUpdate, current: dict = Depends(_require_admin)
     data_root = _get_data_root()
     cfg_path = data_root / "config.json"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        old_cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
+    except Exception:
+        old_cfg = {}
     cfg_path.write_text(
         json.dumps(req.config, ensure_ascii=False, indent=2),
         encoding="utf-8"
     )
+
+    # QQ 连接参数变化时热重启机器人，不必重启整个服务
+    _qq_keys = ("qq_enable", "qq_ws_url", "qq_access_token",
+                "qq_allowed_uids", "qq_group_whitelist")
+    _new = req.config or {}
+    if any(old_cfg.get(k) != _new.get(k) for k in _qq_keys):
+        try:
+            from engine import runtime_hooks
+            if runtime_hooks.reload_qq:
+                runtime_hooks.reload_qq()
+        except Exception as e:
+            print(f"[Config] QQ 机器人热重启失败: {e}")
+
     return {"ok": True}
 
 # ── 主动学习（网页端）──────────────────────────────────────

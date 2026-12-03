@@ -720,15 +720,30 @@ def start_web_chat(agent, auth_manager, scheduler=None, host="0.0.0.0", port=187
     _scheduler = scheduler
 
     def _run():
+        import socket
+        # 启动前先探测端口，避免上一个实例未退出时静默失败
+        probe = socket.socket()
         try:
-            import socket
+            probe.bind((host, port))
+        except OSError as e:
+            probe.close()
+            print(f"[WebChat] ⚠️ 端口 {port} 已被占用，网页聊天未启动：{e}")
+            print("[WebChat] 请关闭残留的旧进程后重启应用")
+            return
+        probe.close()
+
+        try:
             ip = socket.gethostbyname(socket.gethostname())
         except Exception:
             ip = "本机IP"
         print(f"\n🌐 网页版访问 → http://{ip}:{port}")
         print(f"💻 本机访问 → http://localhost:{port}")
         print(f"🔑 登录方式：桌面端密码短语\n")
-        socketio.run(app, host=host, port=port, allow_unsafe_werkzeug=True, log_output=False)
+        try:
+            socketio.run(app, host=host, port=port,
+                         allow_unsafe_werkzeug=True, log_output=False)
+        except Exception as e:
+            print(f"[WebChat] ⚠️ 网页聊天启动失败：{e}")
 
     t = threading.Thread(target=_run, daemon=True)
     t.start()

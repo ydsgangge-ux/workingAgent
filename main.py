@@ -432,8 +432,6 @@ class AGIApp:
         self._last_chat_time = time.time()
         self._proactive_wait_minutes = None
         self._proactive_scheduled_at = None
-        self._proactive_count_today = 0
-        self._proactive_date = datetime.now().date()
         self._pending_proactive_msg = None   # 最近一条待关联的主动发言
 
         # ── 定时任务消息桥（后台线程 → 主线程 UI）────────
@@ -635,7 +633,6 @@ class AGIApp:
 
     def _deliver_timed_message(self, message: str, task_content: str):
         """将定时任务消息推送到 UI（通过 pyqtSignal 跨线程安全）"""
-        self._proactive_count_today += 1
         self._last_chat_time = time.time()
         self._pending_proactive_msg = message
 
@@ -705,7 +702,7 @@ class AGIApp:
         """每分钟检查是否该主动发言（窗口不可见时转发到绑定的手机账号）"""
         if not self.agent:
             return
-        from engine import proactive
+        from engine import proactive, proactive_state as pstate
         # 主窗口和悬浮窗都隐藏：只有在有绑定渠道可转发时才继续
         if not self.main_win.isVisible() and not self.float_win.isVisible():
             uid = proactive.owner_person_id(self.agent.auth)
@@ -717,12 +714,12 @@ class AGIApp:
         if self._is_simlife_sleeping():
             return
 
-        # 每日上限5条
-        today = datetime.now().date()
-        if today != self._proactive_date:
-            self._proactive_date = today
-            self._proactive_count_today = 0
-        if self._proactive_count_today >= 5:
+        # 成功/尝试双上限 + 失败冷却（落盘，重启不清零）
+        st = pstate.status()
+        if st["success"] >= pstate.MAX_SUCCESS or \
+                st["attempts"] >= pstate.MAX_ATTEMPTS:
+            return
+        if time.time() < st["cooldown_until"]:
             return
 
         idle_minutes = (time.time() - max(
@@ -775,9 +772,11 @@ class AGIApp:
 
     def _on_proactive_message(self, message: str):
         """主动消息展示到可见的窗口（带勾选回复框）"""
-        self._proactive_count_today += 1
+        from engine import proactive_state as pstate
+        st = pstate.record_attempt()
         self._last_chat_time = time.time()
-        print(f"[主动发言] 今日第 {self._proactive_count_today} 条: {message[:50]}")
+        print(f"[主动发言] 今日尝试 {st['attempts']}/{pstate.MAX_ATTEMPTS}"
+              f"（已成功 {st['success']}/{pstate.MAX_SUCCESS}）: {message[:50]}")
 
         # 记录 pending，任何窗口的下次回复都会自动关联
         self._pending_proactive_msg = message
@@ -791,10 +790,12 @@ class AGIApp:
             self.float_win.add_message(message, is_user=False, is_proactive=True)
             if not self.float_win._expanded:
                 self.float_win._expand()
+            pstate.record_result(True)
         elif self.main_win.isVisible():
             self.main_win.chat_page.add_ai_message(
                 message, meta={"proactive": True}
             )
+            pstate.record_result(True)
         else:
             # 两个窗口都不可见：托盘提示 + 转发到绑定的手机账号
             self.tray.notify("AGI 主动消息", message)
@@ -809,7 +810,14 @@ class AGIApp:
         identity = getattr(self.agent, "identity", None)
 
         def _run():
+            from engine import proactive_state as pstate
             ch = proactive.deliver(uid, identity, message, kind=kind)
+            if kind == "proactive":
+                st = pstate.record_result(bool(ch))
+                if not ch:
+                    print(f"[主动消息] 投递失败（渠道没送达），冷却 30 分钟"
+                          f"（今日 {st['success']}/{pstate.MAX_SUCCESS} 成功，"
+                          f"{st['attempts']}/{pstate.MAX_ATTEMPTS} 次尝试）")
             if ch:
                 print(f"[转发] 桌面不可见，已发送到 {ch}: {message[:40]}")
 

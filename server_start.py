@@ -190,8 +190,10 @@ try:
     from simlife.backend.main import app as simlife_app
     import uvicorn as _uvicorn
     def _run_simlife():
-        _uvicorn.run(simlife_app, host="127.0.0.1", port=8769,
-                      log_level="warning", access_log=False)
+        import os as _os
+        _uvicorn.run(simlife_app,
+                      host=_os.environ.get("SIMLIFE_HOST", "0.0.0.0"),
+                      port=8769, log_level="warning", access_log=False)
     _simlife_thread = threading.Thread(target=_run_simlife, daemon=True)
     _simlife_thread.start()
     print("[SimLife] 后端服务已在后台启动（端口 8769）")
@@ -219,6 +221,7 @@ print(f"[就绪] 记忆库：{stats['total']} 条")
 
 # ── 启动定时任务调度器 + 主动消息（桌面端不在时投递到绑定账号）──────
 from engine import proactive
+from engine import proactive_state as pstate
 
 _owner_uid = (auth.list_users()[0].user_id if auth.list_users() else "")
 
@@ -277,8 +280,6 @@ def _proactive_loop():
     started_at = time.time()
     wait_minutes = None
     scheduled_at = 0.0
-    count = 0
-    day = datetime.now().date()
 
     while True:
         time.sleep(60)
@@ -289,10 +290,12 @@ def _proactive_loop():
             now = datetime.now()
             if now.hour < 7:          # 夜间不打扰
                 continue
-            if now.date() != day:
-                day = now.date()
-                count = 0
-            if count >= 5:            # 每日上限
+            # 成功/尝试双上限 + 失败冷却，状态落盘，重启不清零
+            st = pstate.status()
+            if st["success"] >= pstate.MAX_SUCCESS or \
+                    st["attempts"] >= pstate.MAX_ATTEMPTS:
+                continue
+            if time.time() < st["cooldown_until"]:
                 continue
 
             last_active = max(started_at, proactive.last_user_activity_ts())
@@ -311,12 +314,18 @@ def _proactive_loop():
             message = agent.proactive_message(person_id=_owner_uid)
             if not message:
                 continue
+            # 生成成功即计一次尝试；发送失败不再无限重试
+            st = pstate.record_attempt()
             agent.append_to_history("assistant", f"[我主动发送的消息]{message}")
             ch = proactive.deliver(_owner_uid, agent.identity, message,
                                    kind="proactive")
+            pstate.record_result(bool(ch))
             if ch:
-                count += 1
                 print(f"[主动消息] 桌面端不在，已发送到 {ch}: {message[:40]}")
+            else:
+                print(f"[主动消息] 投递失败（渠道没送达），冷却 30 分钟"
+                      f"（今日 {st['success']}/{pstate.MAX_SUCCESS} 成功，"
+                      f"{st['attempts']}/{pstate.MAX_ATTEMPTS} 次尝试）")
         except Exception as e:
             print(f"[主动消息] 检查失败: {e}")
 
@@ -420,6 +429,35 @@ except Exception as e:
     print(f"[LarkBot] 启动失败（{e}），飞书不可用")
 
 # ── QQ 智能机器人（OneBot 11 / NapCat，独立线程）────────────
+_qq_bot = None
+
+
+def reload_qq_bot():
+    """网页设置保存后热重启 QQ 机器人（连接参数变化时）"""
+    global _qq_bot
+    try:
+        if _qq_bot is not None:
+            _qq_bot.stop()
+    except Exception as e:
+        print(f"[QQBot] 停止旧实例失败: {e}")
+    _qq_bot = None
+    try:
+        from qq_bot import start_qq_bot
+        _qq_bot = start_qq_bot(agent)
+        if _qq_bot is None:
+            print("[QQBot] 配置已更新，QQ 未启用")
+        else:
+            print("[QQBot] 配置已更新，机器人已重启")
+    except Exception as e:
+        print(f"[QQBot] 重启失败: {e}")
+
+
+try:
+    from engine import runtime_hooks
+    runtime_hooks.reload_qq = reload_qq_bot
+except Exception:
+    pass
+
 try:
     from qq_bot import start_qq_bot
 
