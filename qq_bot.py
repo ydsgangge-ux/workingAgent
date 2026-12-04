@@ -164,6 +164,9 @@ FACE_IDS = {v: k for k, v in FACE_NAMES.items()}
 FACE_TOKEN_RE = re.compile(r"\[(?:face|表情):([^\[\]:]{1,10})\]")
 FACE_MAX = 5          # 单条回复最多带 5 个表情，避免刷屏
 
+# 本机单实例锁端口：桌面端和后台服务同时启动时，只允许一个 QQ 机器人运行
+QQ_SINGLETON_PORT = 47931
+
 
 # ── OneBot 11 客户端 ────────────────────────────────────────
 class OneBotClient:
@@ -180,6 +183,8 @@ class OneBotClient:
         self._stop = threading.Event()
         self._on_event = None
         self._app = None
+        self._fail_count = 0
+        self._last_err = ""
 
     # ── 连接 ───────────────────────────────────────────
     def run(self, on_event):
@@ -197,6 +202,8 @@ class OneBotClient:
 
         def on_open(ws):
             self._connected.set()
+            self._fail_count = 0
+            self._last_err = ""
             print(f"[QQBot] 已连接 OneBot: {self.ws_url}")
 
         def on_message(ws, raw):
@@ -223,10 +230,9 @@ class OneBotClient:
 
         def on_close(ws, code, msg):
             self._connected.clear()
-            print(f"[QQBot] 连接断开 ({code})，5 秒后重连…")
 
         def on_error(ws, err):
-            print(f"[QQBot] 连接错误: {err}")
+            self._last_err = str(err)
 
         self._app = websocket.WebSocketApp(
             self.ws_url, header=header,
@@ -239,10 +245,18 @@ class OneBotClient:
                 # 由外层循环负责固定间隔重连（NapCat 后启动也能自动连上）
                 self._app.run_forever(ping_interval=30, ping_timeout=10)
             except Exception as e:
-                print(f"[QQBot] 运行异常: {e}")
+                self._last_err = str(e)
             if self._stop.is_set():
                 break
-            print("[QQBot] 连接已断开，5 秒后重连…")
+            # 每 5 秒重试，但日志每 30 秒才报一次，避免刷屏
+            self._fail_count += 1
+            if self._fail_count == 1 or self._fail_count % 6 == 0:
+                err = self._last_err or "连接断开"
+                hint = ""
+                if "10061" in err or "refused" in err.lower():
+                    hint = "；请确认 NapCat 已启动、WS 地址和端口正确"
+                print(f"[QQBot] 连接失败（已重试 {self._fail_count} 次）：{err}{hint}，"
+                      f"5 秒后继续")
             self._stop.wait(5)
 
     def stop(self):
@@ -317,6 +331,19 @@ class QQBot:
         self._voice_cooldown = _as_float(self._cfg.get("qq_voice_cooldown"), 600)
         self._voice_group = _as_bool(self._cfg.get("qq_voice_group"), False)
         self._last_voice = {}          # user_id -> 上次发语音的时间戳
+        self._lock_sock = None
+
+    def _acquire_singleton(self) -> bool:
+        """占用本机固定端口，防止桌面端和后台服务各跑一个 QQ 机器人"""
+        import socket
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.bind(("127.0.0.1", QQ_SINGLETON_PORT))
+            s.listen(1)
+            self._lock_sock = s
+            return True
+        except OSError:
+            return False
 
     def set_agent(self, agent):
         """引擎重载时更新 agent 引用，无需重连 QQ"""
@@ -325,7 +352,10 @@ class QQBot:
     def start(self):
         if not self._cfg.get("qq_enable"):
             print("[QQBot] 未启用（设置里勾选「启用 QQ 机器人」后重启生效）")
-            return
+            return False
+        if not self._acquire_singleton():
+            print("[QQBot] 本机已有另一个进程在运行 QQ 机器人，本进程跳过（避免重复回复）")
+            return False
         if not self._allowed:
             print("[QQBot] 警告：QQ 号白名单为空，不会响应任何消息")
         self._thread = threading.Thread(target=self._client.run,
@@ -334,6 +364,7 @@ class QQBot:
         print("[QQBot] QQ 机器人已启动（OneBot 11 / NapCat）")
         channel_bus.register_sender("qq", self._send_proactive)
         channel_bus.register_media_sender("qq", self._send_media_proactive)
+        return True
 
     def _send_proactive(self, user_id: str, text: str) -> bool:
         """供 ChannelBus 调用：桌面端不可见时把主动消息发到 QQ"""
@@ -362,6 +393,12 @@ class QQBot:
 
     def stop(self):
         self._client.stop()
+        try:
+            if self._lock_sock:
+                self._lock_sock.close()
+        except Exception:
+            pass
+        self._lock_sock = None
 
     # ── 事件分发 ───────────────────────────────────────
     def _on_event(self, ev: dict):
@@ -1206,7 +1243,8 @@ def start_qq_bot(agent, cfg: Optional[dict] = None) -> Optional[QQBot]:
             print("[QQBot] 未启用 QQ 机器人，跳过")
             return None
         bot = QQBot(agent, merged)
-        bot.start()
+        if not bot.start():
+            return None
         return bot
     except Exception as e:
         print(f"[QQBot] 启动失败: {e}")

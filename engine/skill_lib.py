@@ -88,14 +88,19 @@ class SkillStore:
         """
         if not title or not steps:
             return None
-        tools = [str(s.get("tool", "")).strip() for s in steps
-                 if isinstance(s, dict) and s.get("tool")]
+        # 只统计真正成功的工具调用，失败重试不沉淀成“经验”
+        ok_steps = [
+            s for s in steps
+            if isinstance(s, dict)
+            and not (isinstance(s.get("result"), dict)
+                     and s["result"].get("ok") is False)
+        ]
+        tools = [str(s.get("tool", "")).strip() for s in ok_steps if s.get("tool")]
         tools = [t for t in tools if t]
         if len(tools) < MIN_TOOLS_TO_SKILL:
             return None  # 单工具或失败不沉淀
 
-        step_titles = [str(s.get("tool", "") or "步骤") for s in steps
-                       if isinstance(s, dict)]
+        step_titles = [str(s.get("tool", "") or "步骤") for s in ok_steps]
         tool_seq = json.dumps(tools, ensure_ascii=False)
         step_ser = json.dumps(step_titles, ensure_ascii=False)
         now = datetime.now().isoformat()

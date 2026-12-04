@@ -53,7 +53,7 @@ GENERAL_RULES = """【通用规则】
 - 始终保持当前身份和性格，不提AI、代码、数据、模型、提示词
 - 时间是此刻的【当前时间】；记忆和对话历史里的时间都是过去，不能当作现在
 - 记忆自然融入回应，不说“根据我的记忆”
-- [图片:...]、[download:...]、[[voice]] 是系统标记：不要向用户解释，也不要模仿输出
+- [图片:...]、[download:...]、[video:...]、[[voice]] 是系统标记：不要向用户解释，也不要自行编造；没有对应标记时不要说“已发送/已生成文件”
 - 历史里 [我主动发送的消息] 和 [我主动分享的图片] 是你之前主动发给对方的；方括号内是过去时间，不是现在"""
 
 
@@ -156,8 +156,8 @@ CHANNEL_SCENE = {
 
 # 各渠道真实具备的发送能力（语音是否可用由设置开关决定）
 CHANNEL_CAPS = {
-    "qqoff": "你可以发文字、图片、文件{voice}。QQ 机器人单条消息的回复次数有限，"
-             "尽量一次把话说完，别连发很多条。",
+    "qqoff": "你可以发文字、图片、文件{voice}。文字里可以直接使用 emoji 表情。"
+             "QQ 机器人单条消息的回复次数有限，尽量一次把话说完，别连发很多条。",
     "wecom": "你可以发文字、图片、文件、视频{voice}。",
     "lark": "你可以发文字、图片、文件。",
 }
@@ -820,6 +820,7 @@ class ConsciousnessAgent:
         tool_result_section = ""
         tool_steps  = []
         tools_used  = []
+        delivery_markers = []   # 系统确定性补进最终回复的交付标记
 
         # ── B 层执行 ──
         if need_tools:
@@ -976,20 +977,31 @@ class ConsciousnessAgent:
                     try:
                         if dst.resolve() != src.resolve():
                             shutil.copy2(str(src), str(dst))
-                    except Exception:
-                        pass  # 已经是目标文件时原样使用
+                    except Exception as _ce:
+                        self._log("图/文件", f"拷贝失败: {_ce}")
+                    if not dst.exists():
+                        self._log("图/文件", f"交付文件不存在，跳过: {dst}")
+                        tool_result_section += (
+                            f"\n（交付失败：{src.name} 未能保存到交付目录）")
+                        return
                     rel = tool_scope.delivery_relpath(src.name)
                     if kind == "img":
-                        tool_result_section += f"\n[image:{rel}:{rel}]"
+                        marker = f"[image:{rel}:{rel}]"
+                        tool_result_section += f"\n{marker}"
+                        delivery_markers.append(marker)
                         self._log("图片", f"已发布: {rel}")
                     elif kind == "video":
-                        tool_result_section += f"\n视频已生成：\n[video:{rel}:{rel}]"
+                        marker = f"[video:{rel}:{rel}]"
+                        tool_result_section += f"\n视频已生成：\n{marker}"
+                        delivery_markers.append(marker)
                         self._log("视频", f"已发布: {rel}")
                     else:
+                        marker = f"[download:{rel}:{src.name}]"
                         tool_result_section += (
                             f"\n文件已生成，用户可通过以下链接下载："
-                            f"\n[download:{rel}:{src.name}]"
+                            f"\n{marker}"
                         )
+                        delivery_markers.append(marker)
                         self._log("文件", f"已发布: {src.name}")
 
                 for step in tool_steps:
@@ -1125,6 +1137,13 @@ class ConsciousnessAgent:
                 voice_reply = True
                 response = re.sub(r"\[\[voice\]\]|【语音】|\[语音\]", "", response).strip()
                 self._log("语音", "A层选择用语音输出")
+
+        # 交付标记由系统补进回复：模型漏掉时会话里只听到“发了文件”，实际没发
+        for marker in delivery_markers:
+            rel = marker.split(":", 2)[1]
+            if rel not in response:
+                response = (response.rstrip() + "\n" + marker).strip()
+                self._log("交付", f"补回标记: {rel}")
         self._log("回应", response[:200] + ("..." if len(response) > 200 else ""))
 
         # ⑥ 存储决策（即使回应生成失败也要保存记忆）

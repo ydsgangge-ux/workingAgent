@@ -11,7 +11,10 @@ import asyncio
 import base64
 import json
 import re
+import shutil
 import socket
+import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -36,6 +39,9 @@ MAX_REPLIES  = 5         # 被动回复次数上限（msg_seq 1~5）
 MEDIA_MAX    = 20 * 1024 * 1024
 
 MENTION_RE = re.compile(r"<@!?[^>]+>")
+# 官方 API 的内置表情：<faceType=1,faceId=14,...>
+FACE_TAG_RE = re.compile(r"<faceType=\d+,\s*faceId=(\d+)[^>]*>", re.I)
+ANY_TAG_RE = re.compile(r"<[^>]+>")
 FILE_PAT   = re.compile(r"\[download:([^:\]]+):([^:\]]+)\]")
 IMAGE_PAT  = re.compile(r"\[image:([^:\]]+):([^:\]]+)\]")
 VIDEO_PAT  = re.compile(r"\[video:([^:\]]+):([^:\]]+)\]")
@@ -46,6 +52,19 @@ VOICE_TRIGGERS = ("用语音", "语音回复", "发语音", "说给我听", "读
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
 VIDEO_EXT = {".mp4"}
 VOICE_EXT = {".mp3", ".wav", ".silk", ".flac", ".amr", ".ogg"}
+
+# 官方通道只支持 Unicode emoji，不支持 QQ 小黄脸段；把 AI 可能写出的表情标记转成 emoji
+FACE_OUT_RE = re.compile(r"\[(?:face|表情):([^\[\]:]{1,10})\]")
+FACE_ID_EMOJI = {
+    "14": "😊", "13": "😁", "12": "😜", "4": "😎", "5": "😭",
+    "6": "😳", "16": "😎", "21": "😍", "20": "😏", "32": "🤔",
+    "49": "🥺", "52": "😘", "66": "❤️", "79": "👍", "83": "🙏",
+}
+FACE_NAME_EMOJI = {
+    "微笑": "😊", "呲牙": "😁", "调皮": "😜", "得意": "😎", "流泪": "😭",
+    "害羞": "😳", "酷": "😎", "可爱": "😍", "偷笑": "😏", "疑问": "🤔",
+    "委屈": "🥺", "亲亲": "😘", "爱心": "❤️", "强": "👍", "抱拳": "🙏",
+}
 
 
 def _as_bool(v, default=False) -> bool:
@@ -218,7 +237,7 @@ class QQOfficialBot:
                        or author.get("user_openid") or "")
         msg_id = d.get("id", "")
         raw_content = d.get("content", "") or ""
-        content = MENTION_RE.sub("", raw_content).strip()
+        content = self._normalize_content(raw_content)
 
         if not group_id and not user_openid:
             return
@@ -227,7 +246,7 @@ class QQOfficialBot:
         if user_openid:
             channel_bus.remember_target(f"qqoff_{user_openid}", f"{route}|{target}")
 
-        # 下载附件（图片 / 文件）
+        # 下载附件（图片 / 视频 / 语音 / 文件）
         attachments = d.get("attachments") or []
         markers, names = [], []
         for att in attachments[:3]:
@@ -239,14 +258,25 @@ class QQOfficialBot:
             if not saved:
                 continue
             ctype = (att.get("content_type") or "").lower()
-            if ctype.startswith("image/") or Path(saved).suffix.lower() in IMAGE_EXT:
+            ext = Path(saved).suffix.lower()
+            if ctype.startswith("image/") or ext in IMAGE_EXT:
                 markers.append(f"[图片:{saved}]")
+            elif ctype.startswith("video/") or ext in VIDEO_EXT:
+                markers.append(f"[视频:{saved}]")
+            elif ctype.startswith("voice") or ctype.startswith("audio") or ext in VOICE_EXT:
+                heard = await self._transcribe_voice(saved)
+                if heard:
+                    markers.append(f"[语音:{heard}]")
+                else:
+                    markers.append("（对方发来一段语音，语音识别失败，没能听到内容）")
             else:
                 markers.append(f"[文件:{saved}]")
             names.append(name)
 
         agent_text = (" ".join(markers + ([content] if content else []))).strip()
         if not agent_text:
+            print(f"[QQOfficial] 收到无文本无附件的消息（可能是表情/系统消息）: "
+                  f"{json.dumps(d, ensure_ascii=False)[:300]}")
             return
         print(f"[QQOfficial] 收到消息: {content[:60]}  附件={len(markers)}  {route}={target}")
 
@@ -299,16 +329,71 @@ class QQOfficialBot:
         text, artifacts = self._extract_artifacts(reply)
         if not text.strip():
             text = "（已完成）" if artifacts else "好的，我知道了。"
-        for chunk in self._split_text(text)[:2]:
-            await self._send_text(route, target, msg_id, chunk)
 
-        # 富媒体回复（最多 2 个）
+        # 先发富媒体（最多 2 个），再发文字，避免“说发了却没收到”
         for kind, name, display in artifacts[:2]:
             await self._send_artifact(route, target, msg_id, kind, name, display)
+
+        for chunk in self._split_text(text)[:2]:
+            await self._send_text(route, target, msg_id, chunk)
 
         # 语音回复（可选，走 qq_voice_* 配置）
         if self._should_voice(result, event, content, user_openid):
             await self._send_voice(route, target, msg_id, text, user_openid)
+
+    @staticmethod
+    def _normalize_content(raw: str) -> str:
+        """去掉 @ 标记；官方内置表情转成 [表情:id]，其余标签丢弃"""
+        text = MENTION_RE.sub("", raw or "")
+        text = FACE_TAG_RE.sub(lambda m: f"[表情:{m.group(1)}]", text)
+        text = ANY_TAG_RE.sub("", text)
+        return text.strip()
+
+    async def _transcribe_voice(self, path: str) -> str:
+        """语音附件 → 文字；失败返回空串"""
+        def _do():
+            wav = self._to_wav(Path(path))
+            if not wav:
+                return ""
+            from engine.stt_engine import STTEngine
+            from desktop.config import load_config
+            res = STTEngine(load_config() or {}).recognize_file(str(wav))
+            if res.get("ok"):
+                text = (res.get("text") or "").strip()
+                if text:
+                    print(f"[QQOfficial] 语音识别: {text[:60]}")
+                return text
+            print(f"[QQOfficial] 语音识别失败: {res.get('error')}")
+            return ""
+        try:
+            return await asyncio.to_thread(_do)
+        except Exception as e:
+            print(f"[QQOfficial] 语音识别异常: {e}")
+            return ""
+
+    @staticmethod
+    def _to_wav(src: Path):
+        """任意音频 → 16k 单声道 wav"""
+        ff = shutil.which("ffmpeg")
+        if not ff:
+            try:
+                import imageio_ffmpeg
+                ff = imageio_ffmpeg.get_ffmpeg_exe()
+            except Exception:
+                ff = None
+        if not ff:
+            print("[QQOfficial] 未找到 ffmpeg，无法转码语音")
+            return None
+        out = Path(tempfile.gettempdir()) / f"qqoff_voice_{int(time.time())}.wav"
+        try:
+            subprocess.run(
+                [ff, "-y", "-i", str(src), "-ar", "16000", "-ac", "1", str(out)],
+                timeout=30, capture_output=True)
+            if out.exists() and out.stat().st_size > 1000:
+                return out
+        except Exception as e:
+            print(f"[QQOfficial] 语音转码失败: {e}")
+        return None
 
     async def _download(self, url: str, name: str) -> str:
         def _do():
@@ -365,6 +450,9 @@ class QQOfficialBot:
         return min(n, MAX_REPLIES)
 
     async def _send_text(self, route: str, target: str, msg_id: str, content: str):
+        content = self._face_to_emoji(content)
+        if not content:
+            return
         body = {
             "content": content,
             "msg_type": 0,
@@ -373,11 +461,22 @@ class QQOfficialBot:
         }
         await self._api("POST", f"/v2/{route}/{target}/messages", body)
 
+    @staticmethod
+    def _face_to_emoji(text: str) -> str:
+        def _rep(m):
+            raw = m.group(1)
+            if raw.isdigit():
+                return FACE_ID_EMOJI.get(raw, "")
+            return FACE_NAME_EMOJI.get(raw, "")
+        return FACE_OUT_RE.sub(_rep, text or "").strip()
+
     async def _send_artifact(self, route, target, msg_id,
                              kind: str, name: str, display: str):
         src = self._resolve(name)
         if not src:
             print(f"[QQOfficial] 产物不存在: {name}")
+            await self._send_text(route, target, msg_id,
+                                  f"「{display or name}」生成失败或已丢失，本次没有实际发送。")
             return
         try:
             size = src.stat().st_size

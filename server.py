@@ -16,7 +16,7 @@ from typing import Optional
 try:
     from fastapi import FastAPI, HTTPException, Depends, Request, Response
     from fastapi.middleware.cors import CORSMiddleware
-    from fastapi.responses import HTMLResponse, FileResponse
+    from fastapi.responses import HTMLResponse, FileResponse, PlainTextResponse
     from pydantic import BaseModel
     import uvicorn
 except ImportError:
@@ -325,6 +325,14 @@ async def is_admin(current: dict = Depends(_get_current_user)):
     """检查当前用户是否是管理员"""
     admin_ids = _get_admin_user_ids()
     return {"is_admin": bool(current["user_id"] in admin_ids)}
+
+
+@app.get("/api/logs")
+async def view_logs(lines: int = 200, keyword: str = "",
+                    current: dict = Depends(_require_admin)):
+    """管理员查看运行日志：浏览器打开 /api/logs?lines=500 即可"""
+    from engine import applog
+    return PlainTextResponse(applog.tail(lines, keyword))
 
 # ── 配置文件路径 ─────────────────────────────────────────────
 def _get_data_root() -> Path:
@@ -1388,6 +1396,7 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
     <button class="nav-tab" data-page="settings" onclick="navTo('settings')">⚙️ 设置</button>
     <button class="nav-tab" data-page="personality" onclick="navTo('personality')">🎭 人格</button>
     <button class="nav-tab" data-page="hardware" onclick="navTo('hardware')">📱 硬件</button>
+    <button class="nav-tab" id="nav-logs" style="display:none" onclick="window.open('/api/logs?lines=500','_blank')">📜 日志</button>
     <button class="nav-tab" data-page="memory" onclick="navTo('memory')" id="nav-memory" style="display:none">🧠 记忆库</button>
     <button class="nav-tab" data-page="skills" onclick="navTo('skills')" id="nav-skills" style="display:none">💼 技能库</button>
     <button class="nav-tab" data-page="learning" onclick="navTo('learning')" id="nav-learning" style="display:none">🎓 学习</button>
@@ -2140,6 +2149,8 @@ function showApp(name,uid){
       if(navSk)navSk.style.display='';
       var navLearn=document.getElementById('nav-learning');
       if(navLearn)navLearn.style.display='';
+      var navLog=document.getElementById('nav-logs');
+      if(navLog)navLog.style.display='';
     }
   }).catch(function(){});
 }

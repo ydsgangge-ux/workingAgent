@@ -131,6 +131,25 @@ def read_file(path: str, encoding: str = "utf-8") -> Dict:
 
 
 @register_tool(
+    name="read_logs",
+    description="查看程序最近的运行日志，用于排查报错、工具执行记录、主动消息发送情况。仅管理员可用。",
+    parameters={
+        "lines": {"type": "integer", "description": "读取最后多少行，默认 200，最多 1000"},
+        "keyword": {"type": "string", "description": "只看包含该关键词的行，如 错误/Error/主动消息/工具"}
+    },
+    risk="low"
+)
+def read_logs(lines: int = 200, keyword: str = "") -> Dict:
+    if tool_scope.is_guest():
+        return {"ok": False, "error": "访客无权查看运行日志"}
+    from engine import applog
+    content = applog.tail(lines, keyword)
+    if not content:
+        return {"ok": True, "content": "（暂无日志）", "lines": 0}
+    return {"ok": True, "content": content, "lines": len(content.splitlines())}
+
+
+@register_tool(
     name="start_listening",
     description="启动摄像头麦克风监听（进入对话模式）。系统会通过摄像头麦克风收音，检测到说话时自动识别文字并处理。唤醒词（Levy/小乐）可自动触发此模式。",
     parameters={},

@@ -16,6 +16,9 @@ from datetime import datetime
 APP_DIR = Path(__file__).parent
 sys.path.insert(0, str(APP_DIR))
 
+from engine import applog
+applog.install()
+
 from engine.multiseg import multiseg   # 多段输入缓冲（共享单例：桌面多窗口共用）
 
 

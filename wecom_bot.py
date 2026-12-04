@@ -438,7 +438,11 @@ class WecomBot:
         if not reply_text.strip():
             reply_text = "（已完成）" if artifacts else "好的，我知道了。"
 
-        # 第三步：发最终文本（同一 stream_id，finish=True）
+        # 第三步：先发产物（图片 / 文件 / 视频），再发文字，避免“说发了却没收到”
+        for kind, name, display in artifacts:
+            await self._reply_media(frame, kind, name, display)
+
+        # 第四步：发最终文本（同一 stream_id，finish=True）
         try:
             await self._client.reply_stream(frame, stream_id, reply_text, finish=True)
             print(f"[WecomBot] 已回复: {reply_text[:80]}")
@@ -452,10 +456,6 @@ class WecomBot:
                 print("[WecomBot] 已通过主动推送回复")
             except Exception:
                 pass
-
-        # 第四步：发送产物（图片 / 文件 / 视频）
-        for kind, name, display in artifacts:
-            await self._reply_media(frame, kind, name, display)
 
         # 第五步：可选语音回复
         if self._should_voice(result, voice_in, display_text or content, wecom_uid):
@@ -513,6 +513,8 @@ class WecomBot:
         src = self._resolve_artifact(name)
         if not src:
             print(f"[WecomBot] 产物不存在，跳过: {name}")
+            await self._quick_reply(
+                frame, f"「{display or name}」生成失败或已丢失，本次没有实际发送。")
             return
         try:
             data = await asyncio.to_thread(src.read_bytes)

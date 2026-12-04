@@ -21,6 +21,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+# 无控制台的 NAS 上也能事后查看执行记录
+from engine import applog
+applog.install()
+
 # ── 修复 Windows 控制台编码（防止 emoji 等 UTF-8 字符导致崩溃）──
 if sys.platform == "win32":
     import io
@@ -72,6 +76,7 @@ from engine.executor       import BLayerExecutor
 from engine.agent          import ConsciousnessAgent
 from engine.user_profile   import UserProfileManager
 from engine.learner        import GrowthEngine, FormedCognitionStore
+from engine.skill_lib      import SkillStore
 from engine.auth           import AuthManager
 
 # 人格
@@ -191,8 +196,12 @@ try:
     import uvicorn as _uvicorn
     def _run_simlife():
         import os as _os
-        _uvicorn.run(simlife_app,
-                      host=_os.environ.get("SIMLIFE_HOST", "0.0.0.0"),
+        # 只监听本机：SimLife 接口没有鉴权（含 /api/reset），不能暴露到局域网
+        host = _os.environ.get("SIMLIFE_HOST", "127.0.0.1")
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            print(f"[SimLife] ⚠️ 正在监听 {host}，接口无鉴权（含 /api/reset），"
+                  f"请勿暴露到公网或不可信网络")
+        _uvicorn.run(simlife_app, host=host,
                       port=8769, log_level="warning", access_log=False)
     _simlife_thread = threading.Thread(target=_run_simlife, daemon=True)
     _simlife_thread.start()
@@ -211,6 +220,7 @@ agent = ConsciousnessAgent(
     auth_manager=auth,
     simlife_client=simlife_client,
     hardware_bridge=hardware_bridge,
+    skill_store=SkillStore(DB_FILE),
     verbose=True
 )
 
