@@ -26,8 +26,8 @@ def config_path() -> Path:
     return data_root() / "config.json"
 
 
-def read_section() -> Dict[str, Any]:
-    """读取 realtime_voice 段；文件不存在或损坏时返回空字典。"""
+def read_section(section: str = SECTION) -> Dict[str, Any]:
+    """读取指定配置段；文件不存在或损坏时返回空字典。"""
     path = config_path()
     if not path.exists():
         return {}
@@ -35,12 +35,12 @@ def read_section() -> Dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception:
         return {}
-    section = data.get(SECTION) if isinstance(data, dict) else None
-    return dict(section) if isinstance(section, dict) else {}
+    value = data.get(section) if isinstance(data, dict) else None
+    return dict(value) if isinstance(value, dict) else {}
 
 
-def write_section(values: Dict[str, Any]) -> None:
-    """合并写入 realtime_voice 段，保留 config.json 里的其它配置。"""
+def write_section(values: Dict[str, Any], section: str = SECTION) -> None:
+    """合并写入指定配置段，保留 config.json 里的其它配置。"""
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -49,11 +49,11 @@ def write_section(values: Dict[str, Any]) -> None:
         data = {}
     if not isinstance(data, dict):
         data = {}
-    current = data.get(SECTION)
+    current = data.get(section)
     if not isinstance(current, dict):
         current = {}
     current.update(values or {})
-    data[SECTION] = current
+    data[section] = current
     path.write_text(
         json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
     )

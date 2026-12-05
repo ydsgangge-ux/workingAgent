@@ -416,62 +416,87 @@ class _BrowserAudio:
 
 
 @socketio.on("rv:start")
-def on_rv_start(_data=None):
+def on_rv_start(data=None):
     info = _check_auth()
     if not info:
         emit("rv:event", {"kind": "error", "text": "未登录"})
         return
     sid = request.sid
+    mode = str((data or {}).get("mode") or "realtime").lower()
     with _rv_lock:
         if sid in _rv_sessions:
             emit("rv:event", {"kind": "error", "text": "当前已有通话在进行"})
             return
         _rv_sessions[sid] = None  # 占位，避免重复启动
 
-    try:
-        from realtime_voice.client import RealtimeVoiceClient
-        from realtime_voice.config import load_settings
-
-        settings = load_settings()
-    except Exception as exc:  # noqa: BLE001
-        with _rv_lock:
-            _rv_sessions.pop(sid, None)
-        emit("rv:event", {"kind": "error", "text": f"实时语音模块不可用：{exc}"})
-        return
-
-    if not settings.api_key:
-        with _rv_lock:
-            _rv_sessions.pop(sid, None)
-        emit("rv:event", {
-            "kind": "error",
-            "text": "未填写实时语音 API Key，请在 18765 设置页或桌面端设置里填写",
-        })
-        return
-
-    # 浏览器端通话：服务端不碰声卡，回铃音与采集都在浏览器完成
-    settings.input_device = None
-    settings.output_device = None
-    settings.ringback = False
-    settings.verbose = False
-    settings.user_id = info.get("user_id") or settings.user_id
-    settings.user_name = info.get("name") or settings.user_name
-
     audio = _BrowserAudio(sid)
 
     def _on_event(kind: str, text: str):
         socketio.emit("rv:event", {"kind": kind, "text": text}, to=sid)
 
-    client = RealtimeVoiceClient(settings, audio=audio, on_event=_on_event)
-    with _rv_lock:
-        _rv_sessions[sid] = client
+    try:
+        if mode == "fast":
+            from fast_voice.config import load_settings as load_fast_settings
+            from fast_voice.pipeline import FastVoiceSession
 
-    emit("rv:event", {"kind": "status", "text": "正在建立通话…"})
+            fast = load_fast_settings()
+            main = fast.main or {}
+            has_key = bool(main.get("api_key")) or any(
+                bool(v) for v in (main.get("api_keys") or {}).values()
+            )
+            if not has_key:
+                with _rv_lock:
+                    _rv_sessions.pop(sid, None)
+                emit("rv:event", {
+                    "kind": "error",
+                    "text": "未配置主 LLM API Key，请先在 18765 设置页填写",
+                })
+                return
+            fast.user_id = info.get("user_id") or fast.user_id
+            fast.user_name = info.get("name") or fast.user_name
+            session = FastVoiceSession(
+                fast, audio=audio, on_event=_on_event, agent=_agent
+            )
+        else:
+            from realtime_voice.client import RealtimeVoiceClient
+            from realtime_voice.config import load_settings
+
+            settings = load_settings()
+            if not settings.api_key:
+                with _rv_lock:
+                    _rv_sessions.pop(sid, None)
+                emit("rv:event", {
+                    "kind": "error",
+                    "text": "未填写实时语音 API Key，请在 18765 设置页或桌面端设置里填写",
+                })
+                return
+            # 浏览器端通话：服务端不碰声卡，回铃音与采集都在浏览器完成
+            settings.input_device = None
+            settings.output_device = None
+            settings.ringback = False
+            settings.verbose = False
+            settings.user_id = info.get("user_id") or settings.user_id
+            settings.user_name = info.get("name") or settings.user_name
+            session = RealtimeVoiceClient(settings, audio=audio, on_event=_on_event)
+    except Exception as exc:  # noqa: BLE001
+        with _rv_lock:
+            _rv_sessions.pop(sid, None)
+        emit("rv:event", {"kind": "error", "text": f"语音模块不可用：{exc}"})
+        return
+
+    with _rv_lock:
+        _rv_sessions[sid] = session
+
+    emit("rv:event", {
+        "kind": "status",
+        "text": "正在建立快速语音…" if mode == "fast" else "正在建立通话…",
+    })
 
     def _runner():
         import asyncio as _asyncio
 
         try:
-            _asyncio.run(client.run())
+            _asyncio.run(session.run())
         except Exception as exc:  # noqa: BLE001
             socketio.emit("rv:event", {"kind": "error", "text": str(exc)}, to=sid)
         finally:

@@ -63,6 +63,9 @@ sentence-transformers>=3.0.0
 websocket-client>=1.6.0
 sounddevice>=0.4.6
 
+# 本地流式语音识别（快速语音，模型需单独下载到 models/）
+sherpa-onnx>=2.0.0
+
 # Voice dialog - Audio recording (cross-platform)
 SoundFile>=0.10.3
 

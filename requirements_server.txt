@@ -69,6 +69,9 @@ websockets>=12.0
 # NapCat QQ 机器人（OneBot 11 WebSocket 客户端）
 websocket-client>=1.6.0
 
+# 本地流式语音识别（快速语音，模型需单独下载到 models/）
+sherpa-onnx>=2.0.0
+
 # ── SimLife 后端 ──
 # 已包含在 fastapi/uvicorn 中
 

@@ -140,7 +140,7 @@
         <textarea id="chatInput" placeholder="Write a message..." rows="1"
           oninput="autoResize(this)" onkeydown="handleKey(event)"></textarea>
         <div class="input-right">
-          <button class="btn-rv-inline" onclick="startRealtimeVoice()" id="rvBtn" title="实时语音通话">
+          <button class="btn-rv-inline" onclick="openRealtimeVoice()" id="rvBtn" title="语音通话">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
             实时语音
           </button>
@@ -194,8 +194,18 @@
 <!-- 实时语音通话面板 -->
 <div id="rvPanel" class="rv-panel" style="display:none">
   <div class="rv-head">
-    <span id="rvStatus">准备中…</span>
-    <button class="rv-hangup" onclick="hangupRealtimeVoice()">挂断</button>
+    <span id="rvStatus">选择通话模式</span>
+    <button class="rv-hangup" onclick="hangupRealtimeVoice()">关闭</button>
+  </div>
+  <div id="rvModes" class="rv-modes">
+    <button onclick="beginRealtimeVoice('fast')">
+      <b>⚡ 快速语音</b>
+      <span>级联流式，第一声更快</span>
+    </button>
+    <button onclick="beginRealtimeVoice('realtime')">
+      <b>📞 全双工电话</b>
+      <span>可随时插话，更像真人</span>
+    </button>
   </div>
   <div id="rvTranscript" class="rv-transcript"></div>
   <div class="rv-hint">首次使用请允许麦克风权限（需 https 或 localhost 访问）；建议戴耳机，避免回声。</div>

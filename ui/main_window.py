@@ -657,7 +657,7 @@ class ChatPage(QWidget):
         # 实时语音通话（豆包 Seeduplex）
         self.btn_voice_call = QPushButton("🎙")
         self.btn_voice_call.setFixedSize(44, 72)
-        self.btn_voice_call.setToolTip("实时语音通话（豆包 Seeduplex）\n点击接通电话式语音")
+        self.btn_voice_call.setToolTip("语音通话\n快速语音（级联流式）/ 全双工电话（豆包）")
         self.btn_voice_call.setStyleSheet(
             "QPushButton{background:#21262d;border:1px solid #30363d;"
             "border-radius:8px;color:#8b949e;font-size:18px;}"
@@ -721,12 +721,23 @@ class ChatPage(QWidget):
     # ── 实时语音 ──────────────────────────────────
     def _open_realtime_voice(self):
         try:
-            from ui.realtime_voice_dialog import RealtimeVoiceDialog
+            from PyQt6.QtGui import QCursor
+            from PyQt6.QtWidgets import QMenu
 
-            dlg = RealtimeVoiceDialog(self)
-            dlg.exec()
+            menu = QMenu(self)
+            act_fast = menu.addAction("⚡ 快速语音（级联流式）")
+            act_full = menu.addAction("📞 全双工电话（豆包）")
+            action = menu.exec(QCursor.pos())
+            if action is act_fast:
+                from ui.fast_voice_dialog import FastVoiceDialog
+
+                FastVoiceDialog(self, agent=getattr(self, "agent", None)).exec()
+            elif action is act_full:
+                from ui.realtime_voice_dialog import RealtimeVoiceDialog
+
+                RealtimeVoiceDialog(self).exec()
         except Exception as e:
-            QMessageBox.warning(self, "实时语音", f"无法打开实时语音：{e}")
+            QMessageBox.warning(self, "语音通话", f"无法打开语音通话：{e}")
 
     # ── 桌面宠物 ──────────────────────────────────
     def _style_pet_btn(self):

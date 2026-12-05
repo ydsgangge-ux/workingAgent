@@ -735,16 +735,31 @@ function rvAppend(role, text) {
   box.scrollTop = box.scrollHeight;
 }
 
-async function startRealtimeVoice() {
+function openRealtimeVoice() {
   if (rvState.active) return;
-  rvState.active = true;
   document.getElementById('rvPanel').style.display = 'flex';
+  document.getElementById('rvModes').style.display = 'flex';
+  document.getElementById('rvTranscript').innerHTML = '';
+  setRvStatus('选择通话模式');
+}
+
+function rvFail(message) {
+  rvState.active = false;
+  setRvStatus(message);
+  var modes = document.getElementById('rvModes');
+  if (modes) modes.style.display = 'flex';
+}
+
+async function beginRealtimeVoice(mode) {
+  if (rvState.active) return;
+  var modes = document.getElementById('rvModes');
+  if (modes) modes.style.display = 'none';
+  rvState.active = true;
   document.getElementById('rvTranscript').innerHTML = '';
   setRvStatus('请求麦克风…');
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setRvStatus('当前页面无法使用麦克风（需要 https 或 localhost 访问）');
-    rvState.active = false;
+    rvFail('当前页面无法使用麦克风（需要 https 或 localhost 访问）');
     return;
   }
   try {
@@ -757,20 +772,18 @@ async function startRealtimeVoice() {
       }
     });
   } catch (e) {
-    setRvStatus('麦克风不可用：' + (e.message || e));
-    rvState.active = false;
+    rvFail('麦克风不可用：' + (e.message || e));
     return;
   }
 
   try {
     await setupRvAudio(rvState.stream);
   } catch (e) {
-    setRvStatus('音频初始化失败：' + (e.message || e));
+    rvFail('音频初始化失败：' + (e.message || e));
     cleanupRvAudio();
-    rvState.active = false;
     return;
   }
-  socket.emit('rv:start', {});
+  socket.emit('rv:start', { mode: mode });
 }
 
 async function setupRvAudio(stream) {

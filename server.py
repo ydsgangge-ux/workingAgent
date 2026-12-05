@@ -1810,6 +1810,43 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
         </div>
       </div>
 
+      <div class="card">
+        <div class="section-title">⚡ 快速语音（级联流式）</div>
+        <div class="hint" style="margin-bottom:8px">VAD 判停 → 语音识别 → 流式大模型 → 逐句合成，第一声更快。复用上面的 LLM / 语音识别 / TTS 配置，不需要再填 Key。</div>
+        <div class="field">
+          <label>VAD 能量阈值（越大越不容易被环境声触发）</label>
+          <input id="cfg-fv-vad" class="input" type="number" min="50" max="5000" step="50" placeholder="350">
+        </div>
+        <div class="field">
+          <label>静音判停（秒，越小越快但越容易截断）</label>
+          <input id="cfg-fv-silence" class="input" type="number" min="0.2" max="3" step="0.1" placeholder="0.5">
+        </div>
+        <div class="field">
+          <label>最短说话（秒）</label>
+          <input id="cfg-fv-minspeech" class="input" type="number" min="0.1" max="2" step="0.05" placeholder="0.25">
+        </div>
+        <div class="field">
+          <label>等待填充语（留空关闭）</label>
+          <input id="cfg-fv-filler" class="input" type="text" placeholder="嗯">
+        </div>
+        <div class="field">
+          <label>开场白（留空则不主动说话）</label>
+          <input id="cfg-fv-greeting" class="input" type="text" placeholder="">
+        </div>
+        <div class="field">
+          <label>预载历史轮数（0-20）</label>
+          <input id="cfg-fv-rounds" class="input" type="number" min="0" max="20" step="1" placeholder="10">
+        </div>
+        <div class="toggle">
+          <span class="toggle-label">启用长期记忆</span>
+          <label class="switch"><input type="checkbox" id="cfg-fv-memory"><span class="slider"></span></label>
+        </div>
+        <div class="toggle">
+          <span class="toggle-label">AI 说话时允许打断</span>
+          <label class="switch"><input type="checkbox" id="cfg-fv-interrupt"><span class="slider"></span></label>
+        </div>
+      </div>
+
       <div style="display:flex;gap:.8rem;align-items:center">
         <button class="btn save-btn" onclick="saveSettings()">💾 保存设置</button>
         <span class="ok-msg" id="settings-msg"></span>
@@ -2713,6 +2750,16 @@ async function loadSettings(){
     document.getElementById('cfg-rv-model').value=_rv.model||'1.2.6.1';
     document.getElementById('cfg-rv-memory').checked=_rv.memory_enabled!==false;
     document.getElementById('cfg-rv-music').checked=_rv.enable_music!==false;
+    // 快速语音（级联流式）
+    var _fv=cfg.fast_voice||{};
+    document.getElementById('cfg-fv-vad').value=(_fv.vad_threshold!==undefined?_fv.vad_threshold:350);
+    document.getElementById('cfg-fv-silence').value=(_fv.silence_seconds!==undefined?_fv.silence_seconds:0.5);
+    document.getElementById('cfg-fv-minspeech').value=(_fv.min_speech_seconds!==undefined?_fv.min_speech_seconds:0.25);
+    document.getElementById('cfg-fv-filler').value=(_fv.filler!==undefined?_fv.filler:'嗯');
+    document.getElementById('cfg-fv-greeting').value=(_fv.greeting!==undefined?_fv.greeting:'');
+    document.getElementById('cfg-fv-rounds').value=(_fv.preload_rounds!==undefined?_fv.preload_rounds:10);
+    document.getElementById('cfg-fv-memory').checked=_fv.memory_enabled!==false;
+    document.getElementById('cfg-fv-interrupt').checked=_fv.interrupt!==false;
   }catch(e){console.error('loadSettings',e);}
 }
 
@@ -2800,6 +2847,16 @@ async function saveSettings(){
     model:document.getElementById('cfg-rv-model').value.trim()||'1.2.6.1',
     memory_enabled:document.getElementById('cfg-rv-memory').checked,
     enable_music:document.getElementById('cfg-rv-music').checked
+  };
+  cfg.fast_voice={
+    vad_threshold:parseFloat(document.getElementById('cfg-fv-vad').value)||350,
+    silence_seconds:parseFloat(document.getElementById('cfg-fv-silence').value)||0.5,
+    min_speech_seconds:parseFloat(document.getElementById('cfg-fv-minspeech').value)||0.25,
+    filler:document.getElementById('cfg-fv-filler').value,
+    greeting:document.getElementById('cfg-fv-greeting').value,
+    preload_rounds:Math.max(0,Math.min(20,parseInt(document.getElementById('cfg-fv-rounds').value)||0)),
+    memory_enabled:document.getElementById('cfg-fv-memory').checked,
+    interrupt:document.getElementById('cfg-fv-interrupt').checked
   };
   try{
     var r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({config:cfg})});

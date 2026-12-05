@@ -98,5 +98,9 @@ _login_data2.json
 _test_output.txt
 _tmp_out.txt
 
+# 本地 ASR 模型（体积大，按需下载）
+models/
+*.tar.bz2
+
 # 桌宠素材试做/预览产物（正式素材在 vrm_module/static/pet_assets）
 pet_demo/
