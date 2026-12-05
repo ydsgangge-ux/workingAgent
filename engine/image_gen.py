@@ -316,7 +316,7 @@ def generate_and_download(personality: dict, simlife_context: str = None) -> Opt
     返回 (prompt, image_path, image_type) 或 None
     """
     prompt, image_type = build_image_prompt(personality, simlife_context=simlife_context)
-    print(f"[图片生成] {image_type}: {prompt[:80]}...")
+    print(f"[图片生成] {image_type} 提示词: {prompt}")
 
     image_path = generate_image_with_prompt(prompt)
     if image_path:

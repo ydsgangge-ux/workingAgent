@@ -654,6 +654,18 @@ class ChatPage(QWidget):
         self.btn_pet.customContextMenuRequested.connect(self._pet_context_menu)
         in_layout.addWidget(self.btn_pet)
 
+        # 实时语音通话（豆包 Seeduplex）
+        self.btn_voice_call = QPushButton("🎙")
+        self.btn_voice_call.setFixedSize(44, 72)
+        self.btn_voice_call.setToolTip("实时语音通话（豆包 Seeduplex）\n点击接通电话式语音")
+        self.btn_voice_call.setStyleSheet(
+            "QPushButton{background:#21262d;border:1px solid #30363d;"
+            "border-radius:8px;color:#8b949e;font-size:18px;}"
+            "QPushButton:hover{color:#58a6ff;border-color:#58a6ff;}"
+        )
+        self.btn_voice_call.clicked.connect(self._open_realtime_voice)
+        in_layout.addWidget(self.btn_voice_call)
+
         in_layout.addWidget(btn_send)
 
         layout.addWidget(self._scroll)
@@ -705,6 +717,16 @@ class ChatPage(QWidget):
                 QTimer.singleShot(600, self._init_pet)
         except Exception:
             pass
+
+    # ── 实时语音 ──────────────────────────────────
+    def _open_realtime_voice(self):
+        try:
+            from ui.realtime_voice_dialog import RealtimeVoiceDialog
+
+            dlg = RealtimeVoiceDialog(self)
+            dlg.exec()
+        except Exception as e:
+            QMessageBox.warning(self, "实时语音", f"无法打开实时语音：{e}")
 
     # ── 桌面宠物 ──────────────────────────────────
     def _style_pet_btn(self):
@@ -2146,6 +2168,76 @@ class SettingsPage(QWidget):
         bind_btn_row.addStretch()
         bind_lay.addLayout(bind_btn_row)
 
+        # ── 实时语音（豆包 Seeduplex）──
+        rv_box = QGroupBox("🎧 实时语音（豆包 Seeduplex）")
+        rv_lay = QGridLayout(rv_box)
+        _rv = dict(self._cfg.get("realtime_voice") or {})
+
+        rv_desc = QLabel(
+            "电话式实时语音。API Key 是火山引擎语音控制台的 Key（不是方舟 Key）；"
+            "桌面端、18765 管理后台、18767 网页共用这一份配置。"
+        )
+        rv_desc.setStyleSheet("color:#8b949e;font-size:11px;")
+        rv_desc.setWordWrap(True)
+        rv_lay.addWidget(rv_desc, 0, 0, 1, 2)
+
+        rv_lay.addWidget(QLabel("API Key："), 1, 0)
+        self._rv_api_key = QLineEdit(str(_rv.get("api_key") or ""))
+        self._rv_api_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._rv_api_key.setPlaceholderText("火山引擎语音控制台 API Key")
+        rv_lay.addWidget(self._rv_api_key, 1, 1)
+
+        rv_lay.addWidget(QLabel("音色 ID："), 2, 0)
+        self._rv_voice = QComboBox()
+        self._rv_voice.setStyleSheet(COMBO_STYLE)
+        self._rv_voice.setEditable(True)
+        for _vname, _vid in (
+            ("Vivi 2.0（默认，女声）", "zh_female_vv_uranus_bigtts"),
+            ("小何 2.0（女声）", "zh_female_xiaohe_uranus_bigtts"),
+            ("云舟 2.0（男声）", "zh_male_m191_uranus_bigtts"),
+            ("小天 2.0（男声）", "zh_male_taocheng_uranus_bigtts"),
+            ("甜美桃子 2.0", "zh_female_tianmeitaozi_uranus_bigtts"),
+        ):
+            self._rv_voice.addItem(_vname, _vid)
+        _rv_voice = str(_rv.get("voice") or "zh_female_vv_uranus_bigtts")
+        _rv_idx = self._rv_voice.findData(_rv_voice)
+        if _rv_idx >= 0:
+            self._rv_voice.setCurrentIndex(_rv_idx)
+        else:
+            self._rv_voice.setEditText(_rv_voice)
+        rv_lay.addWidget(self._rv_voice, 2, 1)
+
+        rv_lay.addWidget(QLabel("响铃等待："), 3, 0)
+        self._rv_ring = QSpinBox()
+        self._rv_ring.setRange(0, 10)
+        self._rv_ring.setSuffix(" 秒")
+        self._rv_ring.setValue(int(round(float(_rv.get("ring_seconds", 2) or 0))))
+        rv_lay.addWidget(self._rv_ring, 3, 1)
+
+        rv_lay.addWidget(QLabel("开场白："), 4, 0)
+        self._rv_greeting = QLineEdit(str(_rv.get("greeting", "喂，我在。") or ""))
+        self._rv_greeting.setPlaceholderText("留空则不主动说话")
+        rv_lay.addWidget(self._rv_greeting, 4, 1)
+
+        rv_lay.addWidget(QLabel("预载历史："), 5, 0)
+        self._rv_rounds = QSpinBox()
+        self._rv_rounds.setRange(0, 20)
+        self._rv_rounds.setSuffix(" 轮")
+        self._rv_rounds.setValue(int(_rv.get("preload_rounds", 20) or 0))
+        rv_lay.addWidget(self._rv_rounds, 5, 1)
+
+        self._rv_memory = QCheckBox("接通时读取 memory.db，挂断后写回")
+        self._rv_memory.setChecked(bool(_rv.get("memory_enabled", True)))
+        rv_lay.addWidget(self._rv_memory, 6, 1)
+
+        self._rv_music = QCheckBox("允许唱歌（enable_music）")
+        self._rv_music.setChecked(bool(_rv.get("enable_music", True)))
+        rv_lay.addWidget(self._rv_music, 7, 1)
+
+        rv_lay.addWidget(QLabel("模型版本："), 8, 0)
+        self._rv_model = QLineEdit(str(_rv.get("model") or "1.2.6.1"))
+        rv_lay.addWidget(self._rv_model, 8, 1)
+
         # 保存按钮
         btn_save = QPushButton("💾  保存设置")
         btn_save.setObjectName("btn_primary")
@@ -2767,6 +2859,7 @@ class SettingsPage(QWidget):
         layout.addWidget(qqoff_box)
         layout.addWidget(ocr_box)
         layout.addWidget(bind_box)
+        layout.addWidget(rv_box)
         layout.addWidget(btn_save)
         layout.addWidget(self._save_msg)
         layout.addStretch()
@@ -3186,6 +3279,20 @@ class SettingsPage(QWidget):
         self._cfg["qq_official_appid"]   = self._qqoff_appid.text().strip()
         self._cfg["qq_official_secret"]  = self._qqoff_secret.text().strip()
         self._cfg["qq_official_sandbox"] = self._qqoff_sandbox.isChecked()
+        # 实时语音（豆包 Seeduplex）
+        _rv_cfg = dict(self._cfg.get("realtime_voice") or {})
+        _rv_cfg.update({
+            "api_key": self._rv_api_key.text().strip(),
+            "voice": (self._rv_voice.currentData()
+                      or self._rv_voice.currentText().strip()),
+            "ring_seconds": float(self._rv_ring.value()),
+            "greeting": self._rv_greeting.text().strip(),
+            "preload_rounds": int(self._rv_rounds.value()),
+            "memory_enabled": self._rv_memory.isChecked(),
+            "enable_music": self._rv_music.isChecked(),
+            "model": self._rv_model.text().strip() or "1.2.6.1",
+        })
+        self._cfg["realtime_voice"] = _rv_cfg
 
         # 立即应用语言
         try:

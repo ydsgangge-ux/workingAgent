@@ -66,6 +66,7 @@ simlife/data/last_online.json
 
 # ── 敏感数据（含凭证，切勿提交）────────────────
 ha_config.json
+realtime_voice/config.json
 *.db-shm
 *.db-wal
 work.db

@@ -183,12 +183,12 @@ class OneBotClient:
         self._stop = threading.Event()
         self._on_event = None
         self._app = None
-        self._fail_count = 0
+        self._fail_notified = False
         self._last_err = ""
 
     # ── 连接 ───────────────────────────────────────────
     def run(self, on_event):
-        """阻塞运行；断线由 websocket-client 自动重连"""
+        """阻塞运行；断线后由外层循环每 5 秒重连（失败不打印）"""
         if websocket is None:
             print("[QQBot] websocket-client 未安装，QQ 不可用")
             print("[QQBot] 安装: pip install websocket-client>=1.6.0")
@@ -202,7 +202,7 @@ class OneBotClient:
 
         def on_open(ws):
             self._connected.set()
-            self._fail_count = 0
+            self._fail_notified = False
             self._last_err = ""
             print(f"[QQBot] 已连接 OneBot: {self.ws_url}")
 
@@ -248,15 +248,15 @@ class OneBotClient:
                 self._last_err = str(e)
             if self._stop.is_set():
                 break
-            # 每 5 秒重试，但日志每 30 秒才报一次，避免刷屏
-            self._fail_count += 1
-            if self._fail_count == 1 or self._fail_count % 6 == 0:
+            # 每次断开/启动只提示一次，之后静默重试，连上后重置
+            if not self._fail_notified:
                 err = self._last_err or "连接断开"
                 hint = ""
                 if "10061" in err or "refused" in err.lower():
                     hint = "；请确认 NapCat 已启动、WS 地址和端口正确"
-                print(f"[QQBot] 连接失败（已重试 {self._fail_count} 次）：{err}{hint}，"
-                      f"5 秒后继续")
+                print(f"[QQBot] 连接失败：{err}{hint}，5 秒后自动重试"
+                      f"（后续不再重复提示）")
+                self._fail_notified = True
             self._stop.wait(5)
 
     def stop(self):

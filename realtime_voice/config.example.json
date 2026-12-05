@@ -1,0 +1,22 @@
+{
+  "_comment": "复制为 config.json 后填入火山引擎语音控制台的 API Key。注意不是方舟/大模型 Key。",
+  "api_key": "",
+  "endpoint": "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue",
+  "model": "1.2.6.1",
+  "voice": "zh_female_vv_uranus_bigtts",
+  "instructions": "你是一个自然、温柔的语音聊天伙伴。用口语化的中文回答，句子简短，像真人打电话一样。不要使用 Markdown、列表、括号说明或表情符号。",
+  "greeting": "喂，我在。",
+  "ring_seconds": 2,
+  "ringback": true,
+  "enable_music": true,
+  "memory_enabled": true,
+  "preload_rounds": 20,
+  "prefetch_delay": 0.35,
+  "db_path": "",
+  "personality_path": "",
+  "user_id": "",
+  "user_name": "",
+  "input_device": null,
+  "output_device": null,
+  "verbose": false
+}

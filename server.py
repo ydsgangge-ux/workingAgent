@@ -469,17 +469,40 @@ async def get_personality(current: dict = Depends(_get_current_user)):
 class PersonalityUpdate(BaseModel):
     personality: dict
 
+
+def _ensure_english_avatar(text: str) -> str:
+    """中文提示词对画图不友好：检测到中文就强制翻译成英文"""
+    if not text or not any("\u4e00" <= ch <= "\u9fff" for ch in text):
+        return text
+    try:
+        llm = getattr(getattr(_agent, "b", None), "llm", None) if _agent else None
+        if llm is None:
+            return text
+        out = llm.generate(
+            prompt=("Rewrite this character appearance description in concise English "
+                    "for AI image generation, under 40 words, no explanation:\n" + text),
+            temperature=0.3, max_tokens=200,
+        )
+        out = (out or "").strip().strip('"').strip("'")
+        return out or text
+    except Exception:
+        return text
+
+
 @app.post("/api/personality")
-async def save_personality(req: PersonalityUpdate, current: dict = Depends(_require_admin)):
-    """保存 personality.json"""
+def save_personality(req: PersonalityUpdate, current: dict = Depends(_require_admin)):
+    """保存 personality.json（形象提示词统一存英文）"""
     data_root = _get_data_root()
     p_path = data_root / "personality.json"
     p_path.parent.mkdir(parents=True, exist_ok=True)
+    personality = req.personality or {}
+    if personality.get("avatar_prompt"):
+        personality["avatar_prompt"] = _ensure_english_avatar(personality["avatar_prompt"])
     p_path.write_text(
-        json.dumps(req.personality, ensure_ascii=False, indent=2),
+        json.dumps(personality, ensure_ascii=False, indent=2),
         encoding="utf-8"
     )
-    return {"ok": True}
+    return {"ok": True, "avatar_prompt": personality.get("avatar_prompt", "")}
 
 class AvatarRequest(BaseModel):
     personality: dict
@@ -537,6 +560,8 @@ def generate_avatar(req: AvatarRequest, current: dict = Depends(_require_admin))
         text = (resp or "").strip().strip('"').strip("'")
         if not text:
             raise RuntimeError("模型返回为空")
+        # 有些模型会无视“English”指令返回中文，中文提示词对画图不友好，强制转英文
+        text = _ensure_english_avatar(text)
         return {"avatar_prompt": text}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"生成失败: {e}")
@@ -1747,6 +1772,44 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
         </div>
       </div>
 
+      <div class="card">
+        <div class="section-title">🎧 实时语音（豆包 Seeduplex）</div>
+        <div class="hint" style="margin-bottom:8px">电话式实时语音。API Key 是火山引擎语音控制台的 Key（不是方舟 Key）。桌面端、18765、18767 网页共用这份配置，保存后立即生效。</div>
+        <div class="field">
+          <label>API Key</label>
+          <input id="cfg-rv-apikey" class="input" type="password" placeholder="火山引擎语音控制台 API Key">
+        </div>
+        <div class="field">
+          <label>音色 ID</label>
+          <input id="cfg-rv-voice" class="input" type="text" placeholder="zh_female_vv_uranus_bigtts">
+          <div class="hint">女声：zh_female_vv_uranus_bigtts / zh_female_xiaohe_uranus_bigtts；男声：zh_male_m191_uranus_bigtts / zh_male_taocheng_uranus_bigtts</div>
+        </div>
+        <div class="field">
+          <label>响铃等待（秒，0 = 秒接）</label>
+          <input id="cfg-rv-ring" class="input" type="number" min="0" max="10" step="0.5">
+        </div>
+        <div class="field">
+          <label>开场白（留空则不主动说话）</label>
+          <input id="cfg-rv-greeting" class="input" type="text" placeholder="喂，我在。">
+        </div>
+        <div class="field">
+          <label>预载历史轮数（0-20）</label>
+          <input id="cfg-rv-rounds" class="input" type="number" min="0" max="20" step="1">
+        </div>
+        <div class="field">
+          <label>模型版本</label>
+          <input id="cfg-rv-model" class="input" type="text" placeholder="1.2.6.1">
+        </div>
+        <div class="toggle">
+          <span class="toggle-label">启用长期记忆（读取 memory.db，挂断后写回）</span>
+          <label class="switch"><input type="checkbox" id="cfg-rv-memory"><span class="slider"></span></label>
+        </div>
+        <div class="toggle">
+          <span class="toggle-label">允许唱歌（enable_music）</span>
+          <label class="switch"><input type="checkbox" id="cfg-rv-music"><span class="slider"></span></label>
+        </div>
+      </div>
+
       <div style="display:flex;gap:.8rem;align-items:center">
         <button class="btn save-btn" onclick="saveSettings()">💾 保存设置</button>
         <span class="ok-msg" id="settings-msg"></span>
@@ -2640,6 +2703,16 @@ async function loadSettings(){
     document.getElementById('cfg-assoc-enable').checked=cfg.assoc_enable!==false;
     document.getElementById('cfg-assoc-temp').value=cfg.assoc_temp||0.15;
     document.getElementById('cfg-assoc-k').value=cfg.assoc_k||3;
+    // 实时语音（豆包 Seeduplex）
+    var _rv=cfg.realtime_voice||{};
+    document.getElementById('cfg-rv-apikey').value=_rv.api_key||'';
+    document.getElementById('cfg-rv-voice').value=_rv.voice||'zh_female_vv_uranus_bigtts';
+    document.getElementById('cfg-rv-ring').value=(_rv.ring_seconds!==undefined?_rv.ring_seconds:2);
+    document.getElementById('cfg-rv-greeting').value=(_rv.greeting!==undefined?_rv.greeting:'喂，我在。');
+    document.getElementById('cfg-rv-rounds').value=(_rv.preload_rounds!==undefined?_rv.preload_rounds:20);
+    document.getElementById('cfg-rv-model').value=_rv.model||'1.2.6.1';
+    document.getElementById('cfg-rv-memory').checked=_rv.memory_enabled!==false;
+    document.getElementById('cfg-rv-music').checked=_rv.enable_music!==false;
   }catch(e){console.error('loadSettings',e);}
 }
 
@@ -2717,6 +2790,17 @@ async function saveSettings(){
   cfg.assoc_enable=document.getElementById('cfg-assoc-enable').checked;
   cfg.assoc_temp=parseFloat(document.getElementById('cfg-assoc-temp').value)||0.15;
   cfg.assoc_k=parseInt(document.getElementById('cfg-assoc-k').value)||3;
+  // 实时语音（豆包 Seeduplex）
+  cfg.realtime_voice={
+    api_key:document.getElementById('cfg-rv-apikey').value.trim(),
+    voice:document.getElementById('cfg-rv-voice').value.trim()||'zh_female_vv_uranus_bigtts',
+    ring_seconds:parseFloat(document.getElementById('cfg-rv-ring').value)||0,
+    greeting:document.getElementById('cfg-rv-greeting').value,
+    preload_rounds:Math.max(0,Math.min(20,parseInt(document.getElementById('cfg-rv-rounds').value)||0)),
+    model:document.getElementById('cfg-rv-model').value.trim()||'1.2.6.1',
+    memory_enabled:document.getElementById('cfg-rv-memory').checked,
+    enable_music:document.getElementById('cfg-rv-music').checked
+  };
   try{
     var r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({config:cfg})});
     if(r.ok){msg.textContent='✅ 已保存，重启后生效';msg.style.color='var(--ok)';}
@@ -2899,7 +2983,13 @@ async function savePersonality(){
   var data=collectPersonality();
   try{
     var r=await fetch('/api/personality',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({personality:data})});
-    if(r.ok){msg.textContent='✅ 已保存，下次对话生效';msg.style.color='var(--ok)';}
+    if(r.ok){
+      var d=await r.json();
+      if(typeof d.avatar_prompt==='string'&&d.avatar_prompt){
+        document.getElementById('p-avatar').value=d.avatar_prompt;
+      }
+      msg.textContent='✅ 已保存，下次对话生效';msg.style.color='var(--ok)';
+    }
     else{msg.textContent='❌ 保存失败';msg.style.color='var(--danger)';}
   }catch(e){msg.textContent='❌ 网络错误';msg.style.color='var(--danger)';}
   setTimeout(function(){msg.textContent='';},3000);

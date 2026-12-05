@@ -720,6 +720,27 @@ html, body {
 }
 .model-select:hover { border-color: var(--text-muted); }
 
+.btn-rv-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: none;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: .76rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all .1s;
+}
+.btn-rv-inline:hover {
+  border-color: var(--text-muted);
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
 .btn-input-icon {
   width: 32px; height: 32px;
   display: flex; align-items: center; justify-content: center;
@@ -907,6 +928,10 @@ html, body {
   .model-select {
     display: none;
   }
+  .btn-rv-inline {
+    font-size: .7rem;
+    padding: 4px 8px;
+  }
   .btn-share span {
     display: none;
   }
@@ -993,3 +1018,21 @@ html, body {
     font-size: 1.4rem;
   }
 }
+
+/* ── 实时语音通话面板 ── */
+.rv-panel{position:fixed;right:20px;bottom:96px;width:360px;max-width:calc(100vw - 32px);
+  display:flex;flex-direction:column;gap:8px;padding:14px;
+  background:#fff;border:1px solid #e5e5e5;border-radius:14px;
+  box-shadow:0 8px 30px rgba(0,0,0,.16);z-index:1200}
+.rv-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#rvStatus{font-size:.86rem;font-weight:600;color:#1a1a1a;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.rv-hangup{padding:6px 14px;border:none;border-radius:8px;background:#f53f3f;color:#fff;
+  font-size:.8rem;cursor:pointer;flex-shrink:0}
+.rv-hangup:hover{opacity:.9}
+.rv-transcript{max-height:36vh;overflow-y:auto;font-size:.82rem;line-height:1.6;color:#333;
+  background:#fafafa;border-radius:10px;padding:8px;min-height:60px}
+.rv-line{margin-bottom:4px;word-break:break-word}
+.rv-line b{color:#1a1a1a}
+.rv-hint{font-size:.7rem;color:#999;line-height:1.4}
+@media(max-width:768px){.rv-panel{right:8px;left:8px;bottom:80px;width:auto}}

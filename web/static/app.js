@@ -708,6 +708,229 @@ function showReminderToast(msg) {
   setTimeout(() => toast.remove(), 8000);
 }
 
+/* ── 实时语音通话（豆包 Seeduplex）── */
+
+var rvState = {
+  active: false,
+  stream: null,
+  ctxIn: null,
+  ctxOut: null,
+  node: null,
+  nextTime: 0,
+  sources: []
+};
+
+function setRvStatus(text) {
+  var el = document.getElementById('rvStatus');
+  if (el) el.textContent = text;
+}
+
+function rvAppend(role, text) {
+  var box = document.getElementById('rvTranscript');
+  if (!box) return;
+  var row = document.createElement('div');
+  row.className = 'rv-line';
+  row.innerHTML = '<b>' + (role === 'user' ? '你' : 'AI') + '：</b>' + escapeHtml(text);
+  box.appendChild(row);
+  box.scrollTop = box.scrollHeight;
+}
+
+async function startRealtimeVoice() {
+  if (rvState.active) return;
+  rvState.active = true;
+  document.getElementById('rvPanel').style.display = 'flex';
+  document.getElementById('rvTranscript').innerHTML = '';
+  setRvStatus('请求麦克风…');
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setRvStatus('当前页面无法使用麦克风（需要 https 或 localhost 访问）');
+    rvState.active = false;
+    return;
+  }
+  try {
+    rvState.stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    });
+  } catch (e) {
+    setRvStatus('麦克风不可用：' + (e.message || e));
+    rvState.active = false;
+    return;
+  }
+
+  try {
+    await setupRvAudio(rvState.stream);
+  } catch (e) {
+    setRvStatus('音频初始化失败：' + (e.message || e));
+    cleanupRvAudio();
+    rvState.active = false;
+    return;
+  }
+  socket.emit('rv:start', {});
+}
+
+async function setupRvAudio(stream) {
+  var ctxIn = new AudioContext({ sampleRate: 16000 });
+  await ctxIn.resume();
+  var src = ctxIn.createMediaStreamSource(stream);
+
+  var code = "class RVProcessor extends AudioWorkletProcessor{" +
+    "constructor(){super();this.buf=[];}" +
+    "process(inputs){var ch=inputs[0]&&inputs[0][0];" +
+    "if(ch){for(var i=0;i<ch.length;i++)this.buf.push(ch[i]);}" +
+    "while(this.buf.length>=320){var chunk=this.buf.splice(0,320);" +
+    "var pcm=new Int16Array(320);" +
+    "for(var j=0;j<320;j++){var s=Math.max(-1,Math.min(1,chunk[j]));" +
+    "pcm[j]=s<0?s*0x8000:s*0x7fff;}" +
+    "this.port.postMessage(pcm.buffer,[pcm.buffer]);}" +
+    "return true;}}registerProcessor('rv-processor',RVProcessor);";
+  var blob = new Blob([code], { type: 'application/javascript' });
+  var url = URL.createObjectURL(blob);
+  await ctxIn.audioWorklet.addModule(url);
+  URL.revokeObjectURL(url);
+
+  var node = new AudioWorkletNode(ctxIn, 'rv-processor');
+  var mute = ctxIn.createGain();
+  mute.gain.value = 0;
+  node.connect(mute);
+  mute.connect(ctxIn.destination);
+  src.connect(node);
+
+  node.port.onmessage = function (ev) {
+    var bytes = new Uint8Array(ev.data);
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    socket.emit('rv:audio', { data: btoa(bin) });
+  };
+
+  var ctxOut = new AudioContext({ sampleRate: 24000 });
+  await ctxOut.resume();
+
+  rvState.ctxIn = ctxIn;
+  rvState.ctxOut = ctxOut;
+  rvState.node = node;
+  rvState.nextTime = 0;
+  rvState.sources = [];
+  setRvStatus('正在接通…');
+}
+
+function playRvPcm(buffer) {
+  var ctx = rvState.ctxOut;
+  if (!ctx) return;
+  var pcm = new Int16Array(buffer);
+  if (!pcm.length) return;
+  var ab = ctx.createBuffer(1, pcm.length, 24000);
+  var ch = ab.getChannelData(0);
+  for (var i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  var srcNode = ctx.createBufferSource();
+  srcNode.buffer = ab;
+  srcNode.connect(ctx.destination);
+  var t = Math.max(ctx.currentTime + 0.02, rvState.nextTime || 0);
+  srcNode.start(t);
+  rvState.nextTime = t + ab.duration;
+  rvState.sources.push(srcNode);
+  srcNode.onended = function () {
+    var idx = rvState.sources.indexOf(srcNode);
+    if (idx >= 0) rvState.sources.splice(idx, 1);
+  };
+}
+
+function cleanupRvAudio() {
+  (rvState.sources || []).forEach(function (s) {
+    try { s.stop(); } catch (e) {}
+  });
+  rvState.sources = [];
+  try { rvState.node && rvState.node.disconnect(); } catch (e) {}
+  try { rvState.ctxIn && rvState.ctxIn.close(); } catch (e) {}
+  try { rvState.ctxOut && rvState.ctxOut.close(); } catch (e) {}
+  try {
+    rvState.stream && rvState.stream.getTracks().forEach(function (t) { t.stop(); });
+  } catch (e) {}
+  rvState.stream = null;
+  rvState.ctxIn = null;
+  rvState.ctxOut = null;
+  rvState.node = null;
+  rvState.nextTime = 0;
+}
+
+function hangupRealtimeVoice() {
+  if (!rvState.active) {
+    document.getElementById('rvPanel').style.display = 'none';
+    return;
+  }
+  setRvStatus('正在挂断…');
+  socket.emit('rv:stop', {});
+  setTimeout(function () {
+    if (rvState.active) {
+      cleanupRvAudio();
+      rvState.active = false;
+      document.getElementById('rvPanel').style.display = 'none';
+    }
+  }, 4000);
+}
+
+socket.on('rv:audio', function (d) {
+  if (!rvState.ctxOut || !d || !d.data) return;
+  try {
+    var raw = atob(d.data);
+    var len = Math.floor(raw.length / 2);
+    var buf = new ArrayBuffer(len * 2);
+    var view = new DataView(buf);
+    for (var i = 0; i < len; i++) {
+      view.setInt16(i * 2, raw.charCodeAt(i * 2) | (raw.charCodeAt(i * 2 + 1) << 8), true);
+    }
+    playRvPcm(buf);
+  } catch (e) {}
+});
+
+socket.on('rv:clear', function () {
+  (rvState.sources || []).forEach(function (s) {
+    try { s.stop(); } catch (e) {}
+  });
+  rvState.sources = [];
+  if (rvState.ctxOut) rvState.nextTime = rvState.ctxOut.currentTime;
+});
+
+socket.on('rv:event', function (d) {
+  if (!d) return;
+  var kind = d.kind || 'status';
+  var text = d.text || '';
+  if (kind === 'user') {
+    rvAppend('user', text);
+    setRvStatus('对方说话中…');
+  } else if (kind === 'ai') {
+    rvAppend('ai', text);
+    setRvStatus('AI 说话中…');
+  } else if (kind === 'error') {
+    rvAppend('ai', '⚠ ' + text);
+    setRvStatus('出错：' + text);
+  } else {
+    setRvStatus(text || '通话中…');
+  }
+});
+
+socket.on('rv:ended', function () {
+  setRvStatus('已挂断');
+  cleanupRvAudio();
+  rvState.active = false;
+  setTimeout(function () {
+    var p = document.getElementById('rvPanel');
+    if (p && !rvState.active) p.style.display = 'none';
+  }, 1500);
+});
+
+socket.on('disconnect', function () {
+  if (rvState.active) {
+    cleanupRvAudio();
+    rvState.active = false;
+    document.getElementById('rvPanel').style.display = 'none';
+  }
+});
+
 /* ── Init ── */
 document.addEventListener('DOMContentLoaded', () => {
   // 手机端侧边栏默认收起

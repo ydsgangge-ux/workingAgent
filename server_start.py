@@ -288,6 +288,7 @@ except Exception as e:
 def _proactive_loop():
     """桌面端不在时，空闲 30 分钟后主动找话题并发到绑定账号"""
     started_at = time.time()
+    last_proactive = 0.0        # 上一条主动消息的时间，发完同样要重新等 30 分钟空闲
     wait_minutes = None
     scheduled_at = 0.0
 
@@ -308,7 +309,8 @@ def _proactive_loop():
             if time.time() < st["cooldown_until"]:
                 continue
 
-            last_active = max(started_at, proactive.last_user_activity_ts())
+            last_active = max(started_at, last_proactive,
+                              proactive.last_user_activity_ts())
             idle_minutes = (time.time() - last_active) / 60
             if idle_minutes < 30:
                 wait_minutes = None
@@ -326,6 +328,7 @@ def _proactive_loop():
                 continue
             # 生成成功即计一次尝试；发送失败不再无限重试
             st = pstate.record_attempt()
+            last_proactive = time.time()   # 与桌面端一致：下一条要再等 30 分钟空闲
             agent.append_to_history("assistant", f"[我主动发送的消息]{message}")
             ch = proactive.deliver(_owner_uid, agent.identity, message,
                                    kind="proactive")
@@ -344,12 +347,14 @@ threading.Thread(target=_proactive_loop, daemon=True).start()
 
 
 def _image_prompt() -> str:
+    """主动分享图片的提示词：统一走英文形象描述 + 英文场景模板"""
     try:
-        desc = agent.personality.to_prompt_description()[:200]
+        from engine.image_gen import build_image_prompt
+        prompt, _ = build_image_prompt(agent.personality.to_dict())
+        return prompt
     except Exception:
-        desc = "一个温柔、好奇的年轻人"
-    return (f"{desc}。生成一张此刻生活里随手拍的照片，真实摄影风格，"
-            f"自然光，有生活气息，不要文字和水印")
+        return ("a young woman with gentle eyes, soft smile, casual outfit, "
+                "selfie, soft natural light, high quality, detailed, anime art style")
 
 
 def _image_loop():
@@ -377,7 +382,9 @@ def _image_loop():
 
             interval = random.randint(150, 210) * 60
             last = time.time()
-            path = generate_image_with_prompt(_image_prompt(), size="1024x1024")
+            img_prompt = _image_prompt()
+            print(f"[主动图片] 生成提示词: {img_prompt}")
+            path = generate_image_with_prompt(img_prompt, size="1024x1024")
             if not path:
                 continue
             caption = random.choice([

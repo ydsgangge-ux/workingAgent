@@ -6,6 +6,8 @@ Flask + Flask-SocketIO 实现，共享同一个 ConsciousnessAgent 实例
 
 import os
 import json
+import base64
+import queue as _queue
 import uuid
 import threading
 import time
@@ -370,6 +372,156 @@ def on_login(data):
 def on_logout():
     session.clear()
     emit("auth_result", {"ok": False, "error": "已退出"})
+
+
+# ── 实时语音（豆包 Seeduplex，浏览器直接通话）──────────
+_rv_sessions: dict = {}
+_rv_lock = threading.Lock()
+
+
+class _BrowserAudio:
+    """把 RealtimeVoiceClient 的音频读写接到浏览器。
+
+    浏览器通过 Socket.IO 发 16k PCM 上行，服务器把 24k PCM 回传，
+    由浏览器 Web Audio 播放；服务端不需要声卡。
+    """
+
+    def __init__(self, sid: str):
+        self.sid = sid
+        self.mic_queue: "_queue.Queue[bytes]" = _queue.Queue(maxsize=64)
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def play(self, data: bytes) -> None:
+        if not data:
+            return
+        try:
+            socketio.emit(
+                "rv:audio",
+                {"data": base64.b64encode(data).decode("ascii")},
+                to=self.sid,
+            )
+        except Exception:
+            pass
+
+    def clear_playback(self) -> None:
+        try:
+            socketio.emit("rv:clear", {}, to=self.sid)
+        except Exception:
+            pass
+
+
+@socketio.on("rv:start")
+def on_rv_start(_data=None):
+    info = _check_auth()
+    if not info:
+        emit("rv:event", {"kind": "error", "text": "未登录"})
+        return
+    sid = request.sid
+    with _rv_lock:
+        if sid in _rv_sessions:
+            emit("rv:event", {"kind": "error", "text": "当前已有通话在进行"})
+            return
+        _rv_sessions[sid] = None  # 占位，避免重复启动
+
+    try:
+        from realtime_voice.client import RealtimeVoiceClient
+        from realtime_voice.config import load_settings
+
+        settings = load_settings()
+    except Exception as exc:  # noqa: BLE001
+        with _rv_lock:
+            _rv_sessions.pop(sid, None)
+        emit("rv:event", {"kind": "error", "text": f"实时语音模块不可用：{exc}"})
+        return
+
+    if not settings.api_key:
+        with _rv_lock:
+            _rv_sessions.pop(sid, None)
+        emit("rv:event", {
+            "kind": "error",
+            "text": "未填写实时语音 API Key，请在 18765 设置页或桌面端设置里填写",
+        })
+        return
+
+    # 浏览器端通话：服务端不碰声卡，回铃音与采集都在浏览器完成
+    settings.input_device = None
+    settings.output_device = None
+    settings.ringback = False
+    settings.verbose = False
+    settings.user_id = info.get("user_id") or settings.user_id
+    settings.user_name = info.get("name") or settings.user_name
+
+    audio = _BrowserAudio(sid)
+
+    def _on_event(kind: str, text: str):
+        socketio.emit("rv:event", {"kind": kind, "text": text}, to=sid)
+
+    client = RealtimeVoiceClient(settings, audio=audio, on_event=_on_event)
+    with _rv_lock:
+        _rv_sessions[sid] = client
+
+    emit("rv:event", {"kind": "status", "text": "正在建立通话…"})
+
+    def _runner():
+        import asyncio as _asyncio
+
+        try:
+            _asyncio.run(client.run())
+        except Exception as exc:  # noqa: BLE001
+            socketio.emit("rv:event", {"kind": "error", "text": str(exc)}, to=sid)
+        finally:
+            with _rv_lock:
+                _rv_sessions.pop(sid, None)
+            socketio.emit("rv:ended", {}, to=sid)
+
+    threading.Thread(target=_runner, daemon=True).start()
+
+
+@socketio.on("rv:audio")
+def on_rv_audio(data):
+    client = _rv_sessions.get(request.sid)
+    if client is None:
+        return
+    b64 = (data or {}).get("data") or ""
+    if not b64:
+        return
+    try:
+        pcm = base64.b64decode(b64)
+    except Exception:
+        return
+    q = client.audio.mic_queue
+    try:
+        q.put_nowait(pcm)
+    except _queue.Full:
+        try:
+            q.get_nowait()
+        except _queue.Empty:
+            pass
+        try:
+            q.put_nowait(pcm)
+        except _queue.Full:
+            pass
+
+
+@socketio.on("rv:stop")
+def on_rv_stop(_data=None):
+    client = _rv_sessions.get(request.sid)
+    if client is not None:
+        client.request_stop()
+
+
+@socketio.on("disconnect")
+def on_disconnect(*_args):
+    sid = request.sid
+    with _rv_lock:
+        client = _rv_sessions.pop(sid, None)
+    if client is not None:
+        client.request_stop()
 
 
 # ── 附件上传（WebSocket，绕过 HTTP cookie 认证问题）────
