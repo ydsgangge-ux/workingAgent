@@ -229,7 +229,8 @@ workingAgent 不只活在屏幕里，它可以通过模块化传感器桥接层�
 
 ```bash
 cd hardware/ai_passport_fw
-cp main/secrets.example.h main/secrets.h   # 填入首次联网用的 2.4GHz Wi-Fi（local only）
+# 可选：复制并填写首次联网用的 2.4GHz Wi-Fi；不创建则开机会自动进入配网热点
+cp main/secrets.example.h main/secrets.h
 idf.py set-target esp32c3
 idf.py build
 idf.py merge-bin -o workingAgent-Passport-full.bin

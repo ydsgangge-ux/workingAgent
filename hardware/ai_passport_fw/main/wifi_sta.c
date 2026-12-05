@@ -112,3 +112,11 @@ bool wifi_sta_connected(void) {
     if (!s_events) return false;
     return (xEventGroupGetBits(s_events) & CONNECTED_BIT) != 0;
 }
+
+void wifi_sta_kick(void) {
+    if (!s_ready || !s_started || wifi_sta_connected()) return;
+    s_retry = 0;
+    xEventGroupClearBits(s_events, FAIL_BIT);
+    // 已在连接中会返回 ESP_ERR_WIFI_STATE，忽略即可。
+    esp_wifi_connect();
+}

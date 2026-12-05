@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -29,9 +30,32 @@ enum { ACT_OFF = 1, ACT_PORTAL };
 static QueueHandle_t s_power_q;
 static volatile bool s_off_armed;
 
+static void power_guard_cb(void *arg) {
+    (void)arg;
+    // 兜底：外设关闭任一步卡住，也不能让用户停在黑屏或卡死的界面上。
+    esp_deep_sleep_start();
+}
+
+static void power_reboot_cb(void *arg) {
+    (void)arg;
+    esp_restart();
+}
+
 static void do_power_off(void) {
-    ESP_LOGW(TAG, "关机：进入深睡，按任意键唤醒");
-    vTaskDelay(pdMS_TO_TICKS(150));
+    ESP_LOGW(TAG, "关机开始");
+
+    // 先熄屏，避免后续步骤卡住时屏幕停在最后一帧。
+    bsp_display_backlight(0);
+
+    // 按键交回如果卡住，6 秒后直接重启，保证设备不会变砖。
+    const esp_timer_create_args_t reboot_args = {
+        .callback = power_reboot_cb,
+        .name = "off_reboot",
+    };
+    esp_timer_handle_t reboot_guard = NULL;
+    if (esp_timer_create(&reboot_args, &reboot_guard) == ESP_OK) {
+        esp_timer_start_once(reboot_guard, 6 * 1000 * 1000);
+    }
 
     int level = 0;
     if (bsp_button_prepare_deep_sleep(&level) != ESP_OK) {
@@ -39,19 +63,34 @@ static void do_power_off(void) {
         esp_restart();
         return;
     }
+    if (level != 1) {
+        ESP_LOGW(TAG, "按键仍被按住，本次深睡可能立即唤醒");
+    }
     esp_deep_sleep_enable_gpio_wakeup(1ULL << BSP_BTN_GPIO, ESP_GPIO_WAKEUP_GPIO_LOW);
 
+    // 唤醒源已武装后再挂兜底定时器，确保即使卡住也能睡着并按键唤醒。
+    const esp_timer_create_args_t guard_args = {
+        .callback = power_guard_cb,
+        .name = "off_guard",
+    };
+    esp_timer_handle_t guard = NULL;
+    if (esp_timer_create(&guard_args, &guard) == ESP_OK) {
+        esp_timer_start_once(guard, 3 * 1000 * 1000);
+    }
+
+    ESP_LOGI(TAG, "关闭外设: battery");
     bsp_battery_sleep();
+    ESP_LOGI(TAG, "关闭外设: audio");
     bsp_audio_sleep();
     bsp_audio_prepare_deep_sleep();
+    ESP_LOGI(TAG, "关闭外设: i2c");
     bsp_i2c_prepare_deep_sleep();
-
-    if (!bsp_lvgl_lock(1000)) {
-        ESP_LOGE(TAG, "无法停止刷屏，重启");
-        esp_restart();
-        return;
+    ESP_LOGI(TAG, "关闭外设: display");
+    if (bsp_lvgl_lock(500)) {
+        bsp_display_prepare_deep_sleep();
     }
-    bsp_display_prepare_deep_sleep();
+
+    ESP_LOGI(TAG, "进入深睡，按任意键唤醒");
     esp_deep_sleep_start();
     esp_restart();
 }
@@ -119,19 +158,27 @@ static void on_key(bsp_btn_t btn, bsp_btn_ev_t ev, void *user) {
 
 static void status_task(void *arg) {
     (void)arg;
+    int offline_ticks = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(100));
         ui_set_level(audio_level());
         if (!wifi_sta_connected()) {
+            // 运行中掉线后驱动可能已停止重试，这里每 10 秒重新踢一次。
+            if (++offline_ticks > 50 && offline_ticks % 100 == 0) {
+                wifi_sta_kick();
+            }
             ui_set_state(UI_OFFLINE);
-        } else if (!net_is_connected()) {
-            ui_set_state(UI_LINKING);
-        } else if (audio_is_playing()) {
-            ui_set_state(UI_SPEAKING);
-        } else if (audio_is_listening() || audio_recent_voice()) {
-            ui_set_state(UI_LISTENING);
         } else {
-            ui_set_state(UI_READY);
+            offline_ticks = 0;
+            if (!net_is_connected()) {
+                ui_set_state(UI_LINKING);
+            } else if (audio_is_playing()) {
+                ui_set_state(UI_SPEAKING);
+            } else if (audio_is_listening() || audio_recent_voice()) {
+                ui_set_state(UI_LISTENING);
+            } else {
+                ui_set_state(UI_READY);
+            }
         }
     }
 }
@@ -141,6 +188,10 @@ void app_main(void) {
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
         ESP_ERROR_CHECK(nvs_flash_init());
+    }
+
+    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO) {
+        ESP_LOGI(TAG, "按键唤醒，重新启动");
     }
 
     if (bsp_display_init() != ESP_OK || !bsp_lvgl_init()) {
@@ -173,14 +224,15 @@ void app_main(void) {
     char ssid[33] = {0};
     char pass[65] = {0};
     if (!wifi_config_load(ssid, sizeof(ssid), pass, sizeof(pass))) {
-        if (!wifi_config_seeded()) {
+        if (!wifi_config_seeded() && APP_WIFI_SSID[0] != '\0') {
             // 首次升级到本固件：沿用编译期默认网络，之后都从 NVS 读。
             snprintf(ssid, sizeof(ssid), "%s", APP_WIFI_SSID);
             snprintf(pass, sizeof(pass), "%s", APP_WIFI_PASS);
             wifi_config_save(ssid, pass);
             wifi_config_mark_seeded();
         } else {
-            // 配置被清空：直接进配网，避免又回到默认网络。
+            // 没有可用配置（新设备 / 配置被清空 / 固件未内置网络）：直接配网。
+            ESP_LOGW(TAG, "没有 Wi-Fi 配置，进入配网模式");
             ui_set_state(UI_WIFI);
             wifi_portal_start();
             vTaskDelay(portMAX_DELAY);

@@ -200,7 +200,8 @@ Source lives in `hardware/ai_passport_fw/` and targets ESP-IDF 5.5.3 on ESP32-C3
 
 ```bash
 cd hardware/ai_passport_fw
-cp main/secrets.example.h main/secrets.h   # first-boot 2.4GHz Wi-Fi, local only
+# Optional: fill in a 2.4GHz network; skip it and the device starts its setup hotspot
+cp main/secrets.example.h main/secrets.h
 idf.py set-target esp32c3
 idf.py build
 idf.py merge-bin -o workingAgent-Passport-full.bin
