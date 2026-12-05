@@ -410,6 +410,14 @@ try:
 except Exception as e:
     print(f"[PhoneWS] 创建失败（{e}），外出摄像头不可用")
 
+# ── AI Passport 实体语音入口（TCP 18768）────────────────
+try:
+    from hardware.passport_server import start_passport_server
+    start_passport_server(agent, port=18768)
+    print("[Passport] 实体语音入口已启动（端口 18768）")
+except Exception as e:
+    print(f"[Passport] 启动失败（{e}）")
+
 # ── 企业微信智能机器人（长连接，独立线程）──────────────────
 try:
     from wecom_bot import WecomBot

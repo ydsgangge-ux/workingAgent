@@ -184,6 +184,33 @@ workingAgent isn't confined to the screen. It can inhabit physical hardware thro
 - Full duplex: STT → A-Layer processing → TTS → device playback
 - Opus audio codec for low-latency wireless voice, wake-word listening
 
+**FoloToy AI Passport Voice Terminal**
+- Press **OK** on the AI Passport (ESP32-C3) to talk straight into workingAgent's fast voice pipeline (local streaming ASR → streaming LLM → sentence-level TTS), sharing the same memory and persona
+- **Push-to-talk**: OK starts listening, OK again submits; OK during playback interrupts
+- **Two modes**: long-press OK switches between Fast chat and the full Agent toolchain
+- **LAN auto-discovery**: the device finds whichever computer is running workingAgent — no re-flash when you move it
+- **Buttons**: OK talk/interrupt, long OK mode, Up/Down volume, long Up re-provision Wi-Fi, long Down power off (any key wakes)
+- **Wi-Fi anywhere**: long-press Up opens the `workingAgent-Setup` hotspot (password `12345678`), then open `http://192.168.4.1` to enter a new 2.4GHz network
+- Server starts automatically with `main.py` / `server_start.py` (TCP `18768` audio, UDP `18769` discovery)
+
+<details>
+<summary>Building and flashing the AI Passport firmware</summary>
+
+Source lives in `hardware/ai_passport_fw/` and targets ESP-IDF 5.5.3 on ESP32-C3:
+
+```bash
+cd hardware/ai_passport_fw
+cp main/secrets.example.h main/secrets.h   # first-boot 2.4GHz Wi-Fi, local only
+idf.py set-target esp32c3
+idf.py build
+idf.py merge-bin -o workingAgent-Passport-full.bin
+idf.py -p COM3 write_flash 0x0 workingAgent-Passport-full.bin
+```
+
+> 2.4GHz Wi-Fi only. Flashing replaces the stock firmware; `secrets.h` and build artifacts are git-ignored.
+
+</details>
+
 **Phone as Mobile Sensor Array**
 - Camera: RTSP + IP Webcam live feed
 - Microphone: remote audio capture
@@ -296,7 +323,7 @@ Once configured, set the RTSP URL in the **📱 Hardware** tab of the admin pane
 ```
 workingAgent/
 ├── engine/                  # Cognition & execution core
-├── hardware/                # Hardware integration
+├── hardware/                # Hardware integration (passport_server.py, ai_passport_fw/)
 ├── simlife/                 # Virtual life simulation
 ├── ui/                      # PyQt6 desktop UI
 ├── vrm_module/              # 3D VRM avatar

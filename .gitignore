@@ -79,6 +79,9 @@ images/cogview_*.png
 images/gen_*.jpg
 videos/
 data/visual_images/
+data/desktop_heartbeat.json
+data/last_activity.json
+data/proactive_state.json
 mock_images/
 
 # AI 草稿/笔记工作区（不入库）

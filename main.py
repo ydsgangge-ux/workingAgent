@@ -582,6 +582,14 @@ class AGIApp:
         except Exception as e:
             print(f"[WebChat] 启动失败: {e}")
 
+        # 启动 AI Passport 实体语音入口（端口 18768）
+        try:
+            from hardware.passport_server import start_passport_server
+            start_passport_server(agent, port=18768)
+            print("[Passport] 实体语音入口已启动（端口 18768）")
+        except Exception as e:
+            print(f"[Passport] 启动失败: {e}")
+
         # 启动定时任务调度器
         try:
             from engine.task_scheduler import init_scheduler

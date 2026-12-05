@@ -213,6 +213,33 @@ workingAgent 不只活在屏幕里，它可以通过模块化传感器桥接层�
 - 全双工链路：STT → A 层理解 → TTS → 设备播放
 - Opus 音频编解码，低延迟无线语音，唤醒词监听
 
+**FoloToy AI Passport 实体语音入口**
+- 在 AI Passport（ESP32-C3）上按 **OK** 开始说话，直达 workingAgent 的快速语音链路：本地流式识别 → 流式 LLM → 句级 TTS，共用同一套记忆与人格
+- **手动对讲**：按 OK 开始收音，再按 OK 结束并提交；回答中按 OK 立即打断
+- **双模式**：长按 OK 在「快速对话」和「全能 Agent」间切换，快速模式覆盖日常闲聊与常用 Home Assistant 指令，全能模式走完整工具链
+- **局域网自动发现**：设备广播查找正在运行 workingAgent 的电脑，换电脑或换 IP 不需要重新刷固件
+- **实体按键**：OK 对讲/打断，长按 OK 切模式，上/下键调音量，长按上键重新配网，长按下键关机（任意键唤醒）
+- **换地方联网**：长按上键开启热点 `workingAgent-Setup`（密码 `12345678`），浏览器打开 `http://192.168.4.1` 填写新的 2.4GHz Wi-Fi，保存后自动重启连接；连续联网失败也会自动进入配网
+- 服务端随 `main.py` / `server_start.py` 自动启动（TCP `18768` 音频，UDP `18769` 发现）
+
+<details>
+<summary>AI Passport 固件编译与刷写</summary>
+
+固件源码在 `hardware/ai_passport_fw/`，基于 ESP-IDF 5.5.3，目标芯片 ESP32-C3：
+
+```bash
+cd hardware/ai_passport_fw
+cp main/secrets.example.h main/secrets.h   # 填入首次联网用的 2.4GHz Wi-Fi（local only）
+idf.py set-target esp32c3
+idf.py build
+idf.py merge-bin -o workingAgent-Passport-full.bin
+idf.py -p COM3 write_flash 0x0 workingAgent-Passport-full.bin
+```
+
+> 设备只支持 **2.4GHz Wi-Fi**（5GHz 同名网络无法连接）。刷写会覆盖设备原有固件；`secrets.h` 与构建产物均已加入 `.gitignore`。
+
+</details>
+
 **手机变身移动传感器阵列**
 - 摄像头：RTSP + IP Webcam 实时画面
 - 麦克风：远程音频采集
@@ -502,6 +529,8 @@ workingAgent/
 │   ├── bridge.py            # Home Assistant + RTSP 摄像头
 │   ├── vision_pipeline.py   # 视觉记忆流水线
 │   ├── phone_ws_server.py   # 手机 WebSocket 服务器
+│   ├── passport_server.py   # AI Passport 实体语音入口（TCP 18768 / UDP 发现 18769）
+│   ├── ai_passport_fw/      # AI Passport ESP32-C3 固件工程（ESP-IDF）
 │   └── ...
 ├── simlife/                 # 虚拟生活模拟
 ├── ui/                      # PyQt6 桌面 UI
