@@ -1356,7 +1356,7 @@ class BLayerExecutor:
         )
 
         # 确认是否允许执行（高风险）
-        allowed = self.confirm("run_python(自动生成代码)", {"task": original_task[:100]})
+        allowed = self._confirm_fn()("run_python(自动生成代码)", {"task": original_task[:100]})
         if not allowed:
             self._log("兜底", "用户拒绝执行自动生成代码")
             return None

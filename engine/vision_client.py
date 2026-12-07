@@ -71,6 +71,13 @@ VISION_PROVIDER_INFO = {
         "default_model": "mimo-v2.6-pro",
         "supports": ["image", "video", "audio"],
     },
+    "custom": {
+        "name": "自定义 OpenAI 兼容（多模态）",
+        "url": "",
+        "models": [],
+        "default_model": "",
+        "supports": ["image"],
+    },
 }
 
 
@@ -176,6 +183,9 @@ class VisionClient:
             elif self.provider == "ollama":
                 return self._call_ollama(b64_str, media_type, prompt,
                                          max_tokens, temperature)
+            elif self.provider == "custom":
+                return self._call_openai_compat(b64_str, media_type, prompt,
+                                                max_tokens, temperature)
             else:
                 return {"ok": False, "error": f"不支持的多模态服务商: {self.provider}"}
 
@@ -314,6 +324,9 @@ class VisionClient:
                 self.base_url = "https://open.bigmodel.cn/api/paas/v4"
             elif self.provider == "mimo":
                 self.base_url = "https://api.xiaomimimo.com/v1"
+            elif self.provider == "custom":
+                return {"ok": False,
+                        "error": "自定义多模态未配置地址，请在设置里填写 OpenAI 兼容地址"}
 
         payload = json.dumps({
             "model": self.model,
@@ -406,11 +419,16 @@ def create_vision_client(
     if not eff_provider:
         # 自动推断：如果没有专门配 vision，看主 LLM 是否支持多模态
         main_provider = config.get("api_provider", "")
-        if main_provider in ("openai", "claude", "gemini", "qwen", "zhipu", "mimo", "ollama"):
+        if main_provider in ("openai", "claude", "gemini", "qwen", "zhipu",
+                             "mimo", "ollama", "custom"):
             eff_provider = main_provider
             eff_api_key = eff_api_key or config.get("api_key", "")
             if main_provider == "ollama":
                 eff_base_url = eff_base_url or config.get("ollama_url", "")
+            elif main_provider == "custom":
+                eff_base_url = eff_base_url or config.get("custom_url", "")
+                eff_model = (eff_model or config.get("custom_model", "")
+                             or config.get("llm_model", ""))
             # 如果是同一个 provider，尝试用 vision 专用模型
             info = VISION_PROVIDER_INFO.get(main_provider, {})
             eff_model = eff_model or info.get("default_model", "")
@@ -426,6 +444,15 @@ def create_vision_client(
             provider="ollama",
             model=eff_model,
             base_url=eff_base_url or "http://localhost:11434"
+        )
+
+    if eff_provider == "custom":
+        return VisionClient(
+            provider="custom",
+            model=eff_model or "local-model",
+            api_key=eff_api_key or "no-key",
+            base_url=(eff_base_url or config.get("custom_url", "")
+                      or "http://127.0.0.1:8080/v1")
         )
 
     if not eff_api_key or eff_api_key in ("", "YOUR_API_KEY_HERE"):
@@ -457,13 +484,19 @@ def check_vision_available(config: dict = None) -> Dict:
     # 没有专门配置 vision
     if not eff_provider:
         main_provider = config.get("api_provider", "")
-        if main_provider in ("openai", "claude", "gemini", "qwen", "zhipu", "mimo", "ollama"):
+        if main_provider in ("openai", "claude", "gemini", "qwen", "zhipu",
+                             "mimo", "ollama", "custom"):
             info = VISION_PROVIDER_INFO.get(main_provider, {})
+            model = info.get("default_model", "")
+            if main_provider == "custom":
+                model = (config.get("custom_model", "")
+                         or config.get("llm_model", ""))
             return {
-                "available": bool(config.get("api_key") or main_provider == "ollama"),
+                "available": bool(config.get("api_key")
+                                  or main_provider in ("ollama", "custom")),
                 "source": "auto_inherit",
                 "provider": main_provider,
-                "model": info.get("default_model", ""),
+                "model": model,
                 "message": f"自动继承主 LLM（{info.get('name', main_provider)}）的多模态能力"
             }
         return {
@@ -482,6 +515,16 @@ def check_vision_available(config: dict = None) -> Dict:
             "provider": eff_provider,
             "model": eff_model or "qwen3.8",
             "message": f"Ollama 本地多模态: {eff_model or 'qwen3.8'}"
+        }
+
+    if eff_provider == "custom":
+        model = eff_model or config.get("custom_model", "") or "local-model"
+        return {
+            "available": True,
+            "source": "dedicated",
+            "provider": "custom",
+            "model": model,
+            "message": f"自定义多模态: {model}"
         }
 
     if eff_api_key and eff_api_key not in ("", "YOUR_API_KEY_HERE"):

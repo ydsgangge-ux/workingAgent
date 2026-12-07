@@ -75,6 +75,8 @@ class AGIWorker(QThread):
         self._confirm_event  = None   # threading.Event 用于跨线程等待
         self._input_result = None     # 文本采集结果（主线程写，子线程读）
         self._input_event  = None     # threading.Event 用于跨线程等待
+        self._task_allow   = set()    # 本任务内已选“都允许”的工具
+        self._confirming_tool = ""
 
     def run(self):
         if self.agent is None:
@@ -102,15 +104,26 @@ class AGIWorker(QThread):
 
     def _thread_safe_confirm(self, tool_name: str, params: dict) -> bool:
         """从工作线程调用 → 发信号给主线程弹窗 → 等待结果"""
+        # 按授权等级放行：完全信任 / 智能模式下的只读命令
+        try:
+            from engine import confirm_policy
+            if tool_name in self._task_allow or confirm_policy.should_auto_allow(tool_name, params):
+                return True
+        except Exception:
+            pass
+
         self._confirm_result = None
+        self._confirming_tool = tool_name
         self._confirm_event.clear()
         self.confirm_requested.emit(tool_name, params)
         # 等待主线程设置结果（超时 90 秒，与各渠道保持一致）
         self._confirm_event.wait(timeout=90)
         return self._confirm_result if self._confirm_result is not None else False
 
-    def set_confirm_result(self, allowed: bool):
-        """主线程槽：设置确认结果并唤醒工作线程"""
+    def set_confirm_result(self, allowed: bool, remember: bool = False):
+        """主线程槽：设置确认结果并唤醒工作线程；remember=True 表示本任务内同类都允许"""
+        if allowed and remember and self._confirming_tool:
+            self._task_allow.add(self._confirming_tool)
         self._confirm_result = allowed
         if self._confirm_event:
             self._confirm_event.set()
@@ -2035,35 +2048,58 @@ class SettingsPage(QWidget):
         _qoder_check_btn.clicked.connect(self._check_qoder_cli)
         qoder_lay.addWidget(_qoder_check_btn, 7, 1)
 
-        # Ollama 额外设置（只有选 Ollama 时显示）
+        # 本地模型额外设置（Ollama / 自定义 OpenAI 兼容）
         self._ollama_widget = QWidget()
         ol_lay = QGridLayout(self._ollama_widget)
         ol_lay.setContentsMargins(0, 0, 0, 0)
-        ol_lay.addWidget(QLabel("Ollama URL:"), 0, 0)
+        self._local_url_lbl = QLabel("Ollama URL:")
+        ol_lay.addWidget(self._local_url_lbl, 0, 0)
         self._ollama_url = QLineEdit(self._cfg.get("ollama_url", "http://localhost:11434"))
         ol_lay.addWidget(self._ollama_url, 0, 1)
-        ol_lay.addWidget(QLabel("Ollama Model:"), 1, 0)
+        self._local_model_lbl = QLabel("Ollama Model:")
+        ol_lay.addWidget(self._local_model_lbl, 1, 0)
         self._ollama_model = QLineEdit(self._cfg.get("ollama_model", "qwen3.8"))
         self._ollama_model.setPlaceholderText("qwen3.8 / qwen3.8:27b / gemma4 / ...")
         ol_lay.addWidget(self._ollama_model, 1, 1)
-        btn_check_ollama = QPushButton("🔍 Test Ollama")
-        btn_check_ollama.setFixedHeight(28)
-        btn_check_ollama.setStyleSheet(
+        self._btn_check_local = QPushButton("🔍 Test Ollama")
+        self._btn_check_local.setFixedHeight(28)
+        self._btn_check_local.setStyleSheet(
             "QPushButton{background:#21262d;border:1px solid #30363d;"
             "border-radius:5px;color:#e6edf3;font-size:12px;}"
             "QPushButton:hover{border-color:#58a6ff;}"
         )
-        btn_check_ollama.clicked.connect(self._check_ollama)
+        self._btn_check_local.clicked.connect(self._check_local)
         self._ollama_status = QLabel("")
         self._ollama_status.setStyleSheet("font-size:11px;color:#8b949e;")
         ol_row = QHBoxLayout()
-        ol_row.addWidget(btn_check_ollama)
+        ol_row.addWidget(self._btn_check_local)
         ol_row.addWidget(self._ollama_status)
         ol_row.addStretch()
         ol_lay.addLayout(ol_row, 2, 1)
         api_lay.addWidget(self._ollama_widget, 5, 0, 1, 2)
 
         self._on_provider_changed(self._provider.currentIndex())
+
+        # ── 高风险工具授权等级 ──
+        perm_box = QGroupBox("🛡️ 高风险工具授权等级")
+        perm_lay = QGridLayout(perm_box)
+        perm_desc = QLabel(
+            "仅对本机桌面和网页聊天生效；QQ / 企业微信 / 飞书始终保持逐次确认。"
+            "完全信任等于把本机命令和代码执行权交给 AI，请谨慎。"
+        )
+        perm_desc.setWordWrap(True)
+        perm_desc.setStyleSheet("color:#8b949e;font-size:11px;")
+        perm_lay.addWidget(perm_desc, 0, 0, 1, 2)
+        perm_lay.addWidget(QLabel("授权等级："), 1, 0)
+        self._tool_permission = QComboBox()
+        self._tool_permission.setStyleSheet(COMBO_STYLE)
+        self._tool_permission.addItem("严格：每次高风险操作都确认", "strict")
+        self._tool_permission.addItem("智能：只读命令自动放行，危险操作确认（推荐）", "smart")
+        self._tool_permission.addItem("完全信任：全部自动放行（危险）", "full")
+        _perm = str(self._cfg.get("tool_permission_level") or "smart")
+        _perm_idx = self._tool_permission.findData(_perm)
+        self._tool_permission.setCurrentIndex(_perm_idx if _perm_idx >= 0 else 1)
+        perm_lay.addWidget(self._tool_permission, 1, 1)
 
         # 热键配置
         hotkey_box = QGroupBox("全局热键")
@@ -2857,6 +2893,7 @@ class SettingsPage(QWidget):
         layout.addWidget(vision_box)
         layout.addWidget(media_box)
         layout.addWidget(qoder_box)
+        layout.addWidget(perm_box)
         layout.addWidget(hotkey_box)
         layout.addWidget(win_box)
         layout.addWidget(tts_box)
@@ -2957,6 +2994,8 @@ class SettingsPage(QWidget):
         key = self._provider.itemData(idx) or "deepseek"
         info = PROVIDER_INFO.get(key, {})
         is_ollama = key == "ollama"
+        is_custom = key == "custom"
+        is_local = is_ollama or is_custom
 
         # 切换厂家时：先把输入框里的 Key 存回上一个厂家，再载入新厂家的 Key
         api_keys = self._cfg.setdefault("api_keys", {})
@@ -2971,7 +3010,10 @@ class SettingsPage(QWidget):
         self._model_combo.clear()
         for m in info.get("models", []):
             self._model_combo.addItem(m)
-        saved_model = self._cfg.get("llm_model") or info.get("default_model", "")
+        if is_custom:
+            saved_model = self._cfg.get("custom_model") or ""
+        else:
+            saved_model = self._cfg.get("llm_model") or info.get("default_model", "")
         self._model_combo.setCurrentText(saved_model)
 
         # 更新注册链接
@@ -2984,10 +3026,35 @@ class SettingsPage(QWidget):
         else:
             self._api_link_lbl.setText("")
 
-        # Ollama 额外设置显示/隐藏
-        self._ollama_widget.setVisible(is_ollama)
+        # 本地模型设置：Ollama 走原生协议，custom 走 OpenAI 兼容
+        self._ollama_widget.setVisible(is_local)
         self._api_key.setEnabled(not is_ollama)
-        self._api_key.setPlaceholderText("" if is_ollama else "Enter your API key")
+        if is_custom:
+            self._api_key.setPlaceholderText("本地一般留空，网关需要时再填")
+        elif is_ollama:
+            self._api_key.setPlaceholderText("")
+        else:
+            self._api_key.setPlaceholderText("Enter your API key")
+
+        if is_custom:
+            self._local_url_lbl.setText("OpenAI 兼容地址:")
+            self._local_model_lbl.setVisible(False)
+            self._ollama_model.setVisible(False)
+            self._ollama_url.setText(
+                self._cfg.get("custom_url", "http://127.0.0.1:8080/v1"))
+            self._ollama_url.setPlaceholderText("http://127.0.0.1:8080/v1")
+            self._btn_check_local.setText("🔍 Test Server")
+            self._ollama_status.setText("模型名填在上方 Model 里，例如 qwen3-8b")
+        elif is_ollama:
+            self._local_url_lbl.setText("Ollama URL:")
+            self._local_model_lbl.setVisible(True)
+            self._ollama_model.setVisible(True)
+            self._ollama_url.setText(
+                self._cfg.get("ollama_url", "http://localhost:11434"))
+            self._ollama_url.setPlaceholderText("http://localhost:11434")
+            self._ollama_model.setText(self._cfg.get("ollama_model", "qwen3.8"))
+            self._btn_check_local.setText("🔍 Test Ollama")
+            self._ollama_status.setText("")
 
     def _check_qoder_cli(self):
         """检测本机 Qoder CLI 是否可用（用当前界面里填的路径，不必先保存）"""
@@ -3090,6 +3157,10 @@ class SettingsPage(QWidget):
             for m in info.get("models", []):
                 self._vision_model.addItem(m)
             saved_vision_model = self._cfg.get("vision_model") or info.get("default_model", "")
+            if key == "custom":
+                saved_vision_model = (saved_vision_model
+                                      or self._cfg.get("custom_model")
+                                      or self._cfg.get("llm_model") or "")
             self._vision_model.setCurrentText(saved_vision_model)
 
             # 显示支持的模态
@@ -3109,12 +3180,22 @@ class SettingsPage(QWidget):
             else:
                 self._vision_link_lbl.setText("")
 
-            # Ollama 不需要 API Key
+            # Ollama / 自定义接口不需要 API Key
             self._vision_api_key.setEnabled(key != "ollama")
-            self._vision_api_key.setPlaceholderText(
-                "Ollama 本地运行，无需 API Key" if key == "ollama"
-                else "留空则继承主 LLM 的 API Key"
-            )
+            if key == "ollama":
+                self._vision_api_key.setPlaceholderText("Ollama 本地运行，无需 API Key")
+            elif key == "custom":
+                self._vision_api_key.setPlaceholderText("本地一般留空，网关需要时再填")
+            else:
+                self._vision_api_key.setPlaceholderText("留空则继承主 LLM 的 API Key")
+
+            # 自定义多模态默认复用主 LLM 的自定义地址
+            if key == "custom":
+                self._vision_base_url.setPlaceholderText(
+                    "留空则用主 LLM 的自定义地址")
+                if not self._vision_base_url.text().strip():
+                    self._vision_base_url.setText(
+                        self._cfg.get("custom_url", "http://127.0.0.1:8080/v1"))
         else:
             # 自动继承模式
             self._vision_support_lbl.setText("将自动使用主 LLM 的多模态能力")
@@ -3122,7 +3203,28 @@ class SettingsPage(QWidget):
             self._vision_api_key.setEnabled(False)
             self._vision_api_key.setPlaceholderText("自动继承，无需单独配置")
 
-    def _check_ollama(self):
+    def _check_local(self):
+        """测试本地模型服务：Ollama 走 /api/tags，custom 走 OpenAI /v1/models。"""
+        provider = self._provider.currentData() or "deepseek"
+        if provider == "custom":
+            import urllib.request
+            base = (self._ollama_url.text().strip()
+                    or "http://127.0.0.1:8080/v1").rstrip("/")
+            try:
+                with urllib.request.urlopen(base + "/models", timeout=5) as r:
+                    data = json.loads(r.read())
+                models = [m.get("id") for m in (data.get("data") or [])
+                          if m.get("id")]
+                if models and not self._model_combo.currentText().strip():
+                    self._model_combo.setCurrentText(models[0])
+                self._ollama_status.setText(
+                    f"✅ Connected  |  Models: {', '.join(models[:4]) or 'none'}")
+                self._ollama_status.setStyleSheet("font-size:11px;color:#3fb950;")
+            except Exception as exc:
+                self._ollama_status.setText(f"❌ 连接失败：{exc}")
+                self._ollama_status.setStyleSheet("font-size:11px;color:#f85149;")
+            return
+
         from engine.llm_client import OllamaClient
         url = self._ollama_url.text().strip() or "http://localhost:11434"
         client = OllamaClient(base_url=url)
@@ -3199,8 +3301,12 @@ class SettingsPage(QWidget):
         self._cfg["api_key"]           = self._api_key.text().strip()
         self._cfg.setdefault("api_keys", {})[provider_key] = self._cfg["api_key"]
         self._cfg["llm_model"]         = self._model_combo.currentText().strip()
-        self._cfg["ollama_url"]        = self._ollama_url.text().strip()
-        self._cfg["ollama_model"]      = self._ollama_model.text().strip()
+        if provider_key == "custom":
+            self._cfg["custom_url"]   = self._ollama_url.text().strip()
+            self._cfg["custom_model"] = self._cfg["llm_model"]
+        elif provider_key == "ollama":
+            self._cfg["ollama_url"]   = self._ollama_url.text().strip()
+            self._cfg["ollama_model"] = self._ollama_model.text().strip()
         self._cfg["hotkey_activate"]   = self._hk_activate.text().strip()
         self._cfg["hotkey_screenshot"] = self._hk_screenshot.text().strip()
         self._cfg["tray_minimize"]     = self._chk_tray.isChecked()
@@ -3249,6 +3355,9 @@ class SettingsPage(QWidget):
         self._cfg["video_model"]       = self._video_model.currentData() or self._video_model.currentText().strip()
         self._cfg["video_api_key"]     = self._video_api_key.text().strip()
         self._cfg["video_base_url"]    = self._video_base_url.text().strip()
+        # 高风险工具授权等级
+        self._cfg["tool_permission_level"] = (self._tool_permission.currentData()
+                                              or "smart")
         # 外部编码智能体（Qoder CLI）
         self._cfg["qoder_cli_path"]        = self._qoder_cli_path.text().strip() or "qoder"
         self._cfg["qoder_token"]           = self._qoder_token.text().strip()
@@ -7217,21 +7326,49 @@ class MainWindow(QMainWindow):
 
     def _on_confirm_requested(self, tool_name: str, params: dict):
         """主线程槽：弹确认框并回传结果给工作线程"""
-        box = QMessageBox()
-        box.setWindowTitle("⚠️  高风险操作确认")
-        box.setText(
-            f"<b>B 层请求执行高风险工具</b><br><br>"
-            f"工具：<code>{tool_name}</code><br><br>"
-            f"参数：<pre>{json.dumps(params, ensure_ascii=False, indent=2)[:400]}</pre>"
-        )
-        box.setInformativeText("此操作可能不可撤销，是否允许执行？")
-        box.setStandardButtons(
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        box.setDefaultButton(QMessageBox.StandardButton.No)
-        box.setStyleSheet(get_qss(load_config().get("theme", "dark")))
-        result = (box.exec() == QMessageBox.StandardButton.Yes)
-        self._worker.set_confirm_result(result)
+        from PyQt6.QtWidgets import QDialog, QPlainTextEdit
+        from engine import confirm_policy
+
+        d = confirm_policy.describe(tool_name, params)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("⚠️  高风险操作确认")
+        dlg.setMinimumWidth(580)
+        dlg.setStyleSheet(get_qss(load_config().get("theme", "dark")))
+        lay = QVBoxLayout(dlg)
+
+        title = QLabel(f"<b>{d['title']}</b><br><br>{d['summary']}")
+        title.setWordWrap(True)
+        lay.addWidget(title)
+
+        impact = QLabel(d["impact"])
+        impact.setWordWrap(True)
+        impact.setStyleSheet("color:#d29922;font-size:12px;")
+        lay.addWidget(impact)
+
+        lay.addWidget(QLabel(f"<b>{d['raw_label']}：</b>"))
+        raw = QPlainTextEdit(d["raw"])
+        raw.setReadOnly(True)
+        raw.setMaximumHeight(240)
+        lay.addWidget(raw)
+
+        btns = QHBoxLayout()
+        btn_deny = QPushButton("拒绝")
+        btn_task = QPushButton("本任务都允许")
+        btn_task.setToolTip("本次对话后续同类操作不再弹窗")
+        btn_once = QPushButton("允许本次")
+        btn_once.setObjectName("btn_primary")
+        btns.addWidget(btn_deny)
+        btns.addStretch()
+        btns.addWidget(btn_task)
+        btns.addWidget(btn_once)
+        lay.addLayout(btns)
+
+        choice = {"allowed": False, "remember": False}
+        btn_deny.clicked.connect(dlg.reject)
+        btn_once.clicked.connect(lambda: (choice.update(allowed=True, remember=False), dlg.accept()))
+        btn_task.clicked.connect(lambda: (choice.update(allowed=True, remember=True), dlg.accept()))
+        dlg.exec()
+        self._worker.set_confirm_result(choice["allowed"], choice["remember"])
 
     def _on_input_requested(self, request_id: str, prompt: str, tool_name: str):
         """主线程槽：弹带输入框的对话框，采集用户文本并回传给工作线程"""

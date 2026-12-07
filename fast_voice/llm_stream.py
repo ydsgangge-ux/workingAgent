@@ -27,6 +27,8 @@ def _resolve_client(cfg: Dict[str, Any]):
         model=cfg.get("llm_model") or None,
         ollama_model=cfg.get("ollama_model") or "qwen3.8",
         ollama_url=cfg.get("ollama_url") or "http://localhost:11434",
+        custom_url=cfg.get("custom_url") or "http://127.0.0.1:8080/v1",
+        custom_model=cfg.get("custom_model") or "",
     )
     return provider, key, client
 

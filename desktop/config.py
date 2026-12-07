@@ -27,9 +27,11 @@ LOG_FILE         = DATA_ROOT / "workingagent.log"
 DEFAULT_CONFIG = {
     "api_key":           "",
     "api_keys":          {},                # 按厂家分别保存的 Key：{provider: key}
-    "api_provider":      "deepseek",        # "deepseek" | "ollama"
+    "api_provider":      "deepseek",        # "deepseek" | "ollama" | "custom"
     "ollama_url":        "http://localhost:11434",
     "ollama_model":      "qwen3.8",
+    "custom_url":        "http://127.0.0.1:8080/v1",
+    "custom_model":      "",
     "hotkey_activate":   "ctrl+shift+space",
     "hotkey_screenshot": "ctrl+shift+s",
     "autostart":         False,
@@ -130,6 +132,9 @@ DEFAULT_CONFIG = {
     "assoc_temp":         0.15,   # 联想温度：越小越精/越少，越大越多但杂
     "assoc_k":            3,      # 每次最多联想条数（封顶，防命中率爆炸）
     "edge_sim_threshold": 0.8,    # 标签相似度建边阈值：≥此值两个标签视为同一实体并连边
+    # ── 高风险工具授权等级 ──
+    # strict=每次确认 / smart=只读命令自动放行（默认）/ full=全部自动放行
+    "tool_permission_level": "smart",
     # ── 外部编码智能体（Qoder CLI）──
     "qoder_cli_path":       "qoder",        # 可执行文件路径，默认从 PATH 找
     "qoder_token":          "",             # PAT，留空复用本机 qoder login

@@ -28,6 +28,15 @@ def request_confirm(tool_name: str, params: dict, timeout: float = 90) -> bool:
     请求网页端确认（阻塞调用，等待前端回复）。
     超时返回 False。
     """
+    # 按设置里的授权等级：完全信任/只读命令可直接放行
+    try:
+        from engine import confirm_policy
+        if confirm_policy.should_auto_allow(tool_name, params):
+            print(f"[WebConfirm] 授权等级自动放行: {tool_name}")
+            return True
+    except Exception:
+        pass
+
     confirm_id = str(uuid.uuid4())[:8]
     event = {
         "id": confirm_id,

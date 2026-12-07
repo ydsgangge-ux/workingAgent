@@ -1476,6 +1476,10 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
           <div class="field"><label>Ollama URL</label><input id="cfg-ollama-url" class="input" type="text"></div>
           <div class="field"><label>Ollama Model</label><input id="cfg-ollama-model" class="input" type="text"></div>
         </div>
+        <div id="custom-fields" style="display:none">
+          <div class="field"><label>OpenAI 兼容地址</label><input id="cfg-custom-url" class="input" type="text" placeholder="http://127.0.0.1:8080/v1"></div>
+          <div class="field"><label>说明</label><div style="font-size:12px;color:#8b949e;">支持 llama.cpp、LM Studio、vLLM 等；模型名填在上方「模型」里，Key 一般留空。</div></div>
+        </div>
       </div>
 
       <div class="card">
@@ -1565,6 +1569,21 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
         <div class="field">
           <label>最大轮数</label>
           <input id="cfg-qoder-maxturns" class="input" type="number" min="1" max="100">
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">🛡️ 高风险工具授权等级</div>
+        <div class="hint" style="margin-bottom:8px">
+          影响本机桌面和网页聊天（18765 / 18767）；QQ / 企业微信 / 飞书始终保持逐次确认。完全信任等于把本机命令和代码执行权交给 AI，请谨慎。
+        </div>
+        <div class="field">
+          <label>授权等级</label>
+          <select id="cfg-tool-perm" class="input">
+            <option value="strict">严格：每次高风险操作都确认</option>
+            <option value="smart">智能：只读命令自动放行，危险操作确认（推荐）</option>
+            <option value="full">完全信任：全部自动放行（危险）</option>
+          </select>
         </div>
       </div>
 
@@ -2622,16 +2641,25 @@ async function loadSettings(){
     document.getElementById('cfg-model').value=cfg.llm_model||'';
     document.getElementById('cfg-apikey').value=apiKeys[sel.value]||'';
     var prevProvider=sel.value;
+    var customModel=cfg.custom_model||'';
+    var defaultModel=cfg.llm_model||'';
     sel.onchange=function(){
       var inp=document.getElementById('cfg-apikey');
       apiKeys[prevProvider]=inp.value.trim();
       prevProvider=sel.value;
       inp.value=apiKeys[prevProvider]||'';
-      document.getElementById('ollama-fields').style.display=sel.value==='ollama'?'block':'none';
+      var isOllama=sel.value==='ollama', isCustom=sel.value==='custom';
+      document.getElementById('ollama-fields').style.display=isOllama?'block':'none';
+      document.getElementById('custom-fields').style.display=isCustom?'block':'none';
+      document.getElementById('cfg-model').value=isCustom?(customModel||''):(defaultModel||'');
+      inp.disabled=isOllama;
+      inp.placeholder=isCustom?'本地一般留空，网关需要时再填':(isOllama?'Ollama 无需 Key':'sk-...');
     };
     // Ollama
     document.getElementById('cfg-ollama-url').value=cfg.ollama_url||'http://localhost:11434';
     document.getElementById('cfg-ollama-model').value=cfg.ollama_model||'qwen3.8';
+    // 自定义 OpenAI 兼容
+    document.getElementById('cfg-custom-url').value=cfg.custom_url||'http://127.0.0.1:8080/v1';
     sel.onchange();
     // Vision
     var vsel=document.getElementById('cfg-vision-provider');
@@ -2667,6 +2695,8 @@ async function loadSettings(){
     document.getElementById('cfg-qoder-model').value=cfg.qoder_model||'';
     document.getElementById('cfg-qoder-timeout').value=cfg.qoder_timeout||900;
     document.getElementById('cfg-qoder-maxturns').value=cfg.qoder_max_turns||20;
+    // 高风险工具授权等级
+    document.getElementById('cfg-tool-perm').value=cfg.tool_permission_level||'smart';
     // QQ 聊天
     document.getElementById('cfg-qq-thinking').checked=cfg.qq_show_thinking!==false;
     document.getElementById('cfg-qq-enable').checked=cfg.qq_enable===true;
@@ -2778,6 +2808,8 @@ async function saveSettings(){
   cfg.api_key=_keys[_prov];
   cfg.ollama_url=document.getElementById('cfg-ollama-url').value.trim();
   cfg.ollama_model=document.getElementById('cfg-ollama-model').value.trim();
+  cfg.custom_url=document.getElementById('cfg-custom-url').value.trim();
+  if(_prov==='custom'){cfg.custom_model=cfg.llm_model;}
   cfg.vision_provider=document.getElementById('cfg-vision-provider').value;
   cfg.vision_model=document.getElementById('cfg-vision-model').value.trim();
   cfg.vision_api_key=document.getElementById('cfg-vision-apikey').value.trim();
@@ -2795,6 +2827,7 @@ async function saveSettings(){
   cfg.qoder_model=document.getElementById('cfg-qoder-model').value.trim();
   cfg.qoder_timeout=parseInt(document.getElementById('cfg-qoder-timeout').value)||900;
   cfg.qoder_max_turns=parseInt(document.getElementById('cfg-qoder-maxturns').value)||20;
+  cfg.tool_permission_level=document.getElementById('cfg-tool-perm').value||'smart';
   cfg.qq_show_thinking=document.getElementById('cfg-qq-thinking').checked;
   cfg.qq_enable=document.getElementById('cfg-qq-enable').checked;
   cfg.qq_ws_url=document.getElementById('cfg-qq-ws').value.trim()||'ws://127.0.0.1:3001';

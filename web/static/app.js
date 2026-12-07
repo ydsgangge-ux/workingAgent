@@ -17,7 +17,13 @@ socket.on('connect', () => {
 });
 
 socket.on('auth_result', d => {
-  if (!d || !d.ok) { showLoginErr((d && d.error) || '认证失败'); return; }
+  if (!d || !d.ok) {
+    sessionStorage.removeItem('sessionId');
+    document.getElementById('appPage').style.display = 'none';
+    document.getElementById('loginPage').style.display = 'flex';
+    if (d && d.error) showLoginErr(d.error);
+    return;
+  }
   sessionStorage.setItem('sessionId', socket.id);
   if (d.name) document.getElementById('userName').textContent = d.name;
   document.getElementById('loginPage').style.display = 'none';
@@ -57,6 +63,39 @@ socket.on('error', e => {
   const msg = (e && e.message) || e || '未知错误';
   appendMessage({ role: 'assistant', content: '**错误：** ' + msg });
   scrollToBottom();
+});
+
+// ── 高风险操作确认 ──
+let pendingConfirm = null;
+
+socket.on('confirm:request', d => {
+  pendingConfirm = d || {};
+  document.getElementById('confirmTitle').textContent =
+    '⚠️ ' + (d.title || '高风险操作确认');
+  document.getElementById('confirmSummary').textContent = d.summary || '';
+  document.getElementById('confirmImpact').textContent = d.impact || '';
+  document.getElementById('confirmRawLabel').textContent =
+    (d.raw_label || '原始内容') + '：';
+  document.getElementById('confirmRaw').textContent = d.raw || '';
+  document.getElementById('confirmPanel').style.display = 'flex';
+});
+
+function replyConfirm(approved, remember) {
+  if (!pendingConfirm) return;
+  socket.emit('confirm:reply', {
+    id: pendingConfirm.id,
+    approved: !!approved,
+    remember: !!remember
+  });
+  pendingConfirm = null;
+  document.getElementById('confirmPanel').style.display = 'none';
+}
+
+socket.on('disconnect', () => {
+  if (pendingConfirm) {
+    pendingConfirm = null;
+    document.getElementById('confirmPanel').style.display = 'none';
+  }
 });
 
 socket.on('timed:reminder', d => {

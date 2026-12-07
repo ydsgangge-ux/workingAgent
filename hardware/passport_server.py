@@ -191,7 +191,10 @@ class PassportConnection:
         name = str(hello.get("name") or settings.user_name or "")
         settings = replace(settings, mode=mode, user_id=user, user_name=name)
 
-        print(f"[Passport] 设备已连接 mode={settings.mode} user={settings.user_id or '-'}")
+        peer = self.writer.get_extra_info("peername")
+        peer_text = f"{peer[0]}:{peer[1]}" if peer else "-"
+        print(f"[Passport] 设备已连接 {peer_text} mode={settings.mode} "
+              f"user={settings.user_id or '-'} name={settings.user_name or '-'}")
         audio.send_json({"type": "ready", "mode": settings.mode})
         audio.send_json({"type": "state", "value": "idle"})
 
@@ -212,6 +215,7 @@ class PassportConnection:
                     except Exception:
                         continue
                     if message.get("type") == "interrupt":
+                        print("[Passport] 设备请求打断播放")
                         audio.clear_playback()
                     elif message.get("type") == "talk_start":
                         # 先把上一次残留的尾音收掉，再开始新的一轮。
@@ -221,12 +225,13 @@ class PassportConnection:
                     elif message.get("type") == "mode":
                         value = str(message.get("value") or "")
                         if value in ("fast", "agent") and self.session is not None:
+                            print(f"[Passport] 设备切换模式：{value}")
                             self.session.s.mode = value
                             audio.send_json({"type": "ready", "mode": value})
         except (asyncio.IncompleteReadError, ConnectionResetError, ValueError):
             pass
         finally:
-            print("[Passport] 设备断开")
+            print(f"[Passport] 设备断开 {peer_text}")
             if self.session is not None:
                 self.session.request_stop()
             if self.task is not None:

@@ -229,6 +229,8 @@ class EngineLoader(QThread):
                 model        = self.cfg.get("llm_model", None),
                 ollama_model = self.cfg.get("ollama_model", "qwen3.8"),
                 ollama_url   = self.cfg.get("ollama_url", "http://localhost:11434"),
+                custom_url   = self.cfg.get("custom_url", "http://127.0.0.1:8080/v1"),
+                custom_model = self.cfg.get("custom_model", ""),
             )
 
             # 语言设置

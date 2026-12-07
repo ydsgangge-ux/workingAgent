@@ -37,6 +37,10 @@ llm = create_client(
     api_key=config.get("api_key", "") or os.environ.get("DEEPSEEK_API_KEY", ""),
     provider=config.get("api_provider", "deepseek"),
     model=config.get("llm_model", None),
+    ollama_model=config.get("ollama_model", "qwen3.8"),
+    ollama_url=config.get("ollama_url", "http://localhost:11434"),
+    custom_url=config.get("custom_url", "http://127.0.0.1:8080/v1"),
+    custom_model=config.get("custom_model", ""),
 )
 
 from engine.memory import MemoryStore

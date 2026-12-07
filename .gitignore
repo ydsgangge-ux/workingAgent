@@ -74,6 +74,7 @@ memory.db
 
 # ── 运行时数据 ─────────────────────────────────
 web_chats/
+data/.web_secret
 images/uploads/
 images/cogview_*.png
 images/gen_*.jpg

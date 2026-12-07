@@ -23,10 +23,12 @@ from typing import List, Dict, Optional
 class OpenAICompatClient:
     """兼容 OpenAI Chat Completions API 格式的通用客户端"""
 
-    def __init__(self, api_key: str, base_url: str, model: str):
+    def __init__(self, api_key: str, base_url: str, model: str,
+                 timeout: int = 90):
         self.api_key  = api_key
         self.base_url = base_url.rstrip("/")
         self.model    = model
+        self.timeout  = timeout
 
     # ── 思考模式翻译（子类按需覆盖）────────────────────────────────
     def _build_thinking_params(self, thinking: Optional[bool],
@@ -43,7 +45,7 @@ class OpenAICompatClient:
             headers={"Content-Type": "application/json; charset=utf-8",
                      "Authorization": f"Bearer {self.api_key}"}
         )
-        with urllib.request.urlopen(req, timeout=90) as r:
+        with urllib.request.urlopen(req, timeout=self.timeout) as r:
             data = json.loads(r.read())
             OpenAICompatClient._log_cache_usage(data)
             return data
@@ -610,13 +612,23 @@ PROVIDER_INFO = {
         "default_model": "qwen3.8",
         "thinking_capable": False,
     },
+    "custom": {
+        "name": "自定义 OpenAI 兼容（llama.cpp / LM Studio / vLLM）",
+        "url":  "",
+        "models": [],
+        "default_model": "",
+        "thinking_capable": False,
+    },
 }
 
 
 def create_client(api_key: str = None, provider: str = "deepseek",
                   model: str = None,
                   ollama_model: str = "qwen3.8",
-                  ollama_url: str = "http://localhost:11434") -> object:
+                  ollama_url: str = "http://localhost:11434",
+                  custom_url: str = "http://127.0.0.1:8080/v1",
+                  custom_model: str = "",
+                  custom_timeout: int = 600) -> object:
 
     info = PROVIDER_INFO.get(provider, {})
     effective_model = model or info.get("default_model", "")
@@ -627,6 +639,16 @@ def create_client(api_key: str = None, provider: str = "deepseek",
             print("[OK] Ollama connected, model:", ollama_model)
         else:
             print("[WARN] Ollama not running (%s), run: ollama serve" % ollama_url)
+        return client
+
+    if provider == "custom":
+        # llama.cpp / LM Studio / vLLM 等 OpenAI 兼容服务，Key 可留空
+        base_url = (custom_url or "").strip() or "http://127.0.0.1:8080/v1"
+        name = (model or custom_model or "").strip() or "local-model"
+        client = OpenAICompatClient(
+            api_key or "no-key", base_url, name, timeout=custom_timeout
+        )
+        print("[OK] 自定义 OpenAI 兼容接口: %s (%s)" % (base_url, name))
         return client
 
     if not api_key or api_key in ("", "YOUR_API_KEY_HERE"):

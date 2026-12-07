@@ -825,6 +825,37 @@ html, body {
 .modal-body::-webkit-scrollbar-thumb { background: #ddd; border-radius: 2px; }
 
 .timed-hint { font-size: .85rem; color: var(--text-muted); margin-bottom: 12px; }
+
+/* ── 高风险操作确认 ── */
+.confirm-raw-label { font-size: .85rem; color: var(--text-muted); margin-bottom: 6px; }
+.confirm-raw {
+  background: #f6f8fa;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: .82rem;
+  margin: 0 0 14px;
+}
+.confirm-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.confirm-btn {
+  padding: 8px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: .85rem;
+}
+.confirm-btn:hover { background: #f2f4f7; }
+.confirm-btn.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+.confirm-btn.primary:hover { background: #1a5fd0; }
+.confirm-btn.deny { background: #fdecec; border-color: #f5c2c2; color: #b42318; }
+.confirm-btn.deny:hover { background: #fbdcdc; }
 .timed-item {
   padding: 10px 12px;
   background: #fafafa;

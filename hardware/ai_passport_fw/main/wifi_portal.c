@@ -4,11 +4,13 @@
 #include <string.h>
 
 #include "esp_http_server.h"
+#include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "ui.h"
 #include "wifi_config.h"
 
 static const char *TAG = "wifi_portal";
@@ -125,15 +127,47 @@ static esp_err_t save_post(httpd_req_t *req) {
 void wifi_portal_start(void) {
     ESP_LOGW(TAG, "进入配网模式：AP '%s' / %s", AP_SSID, AP_PASS);
 
-    esp_wifi_stop();
-
-    wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
-    esp_err_t err = esp_wifi_init(&init_cfg);
+    // 配网路径没有经过 wifi_sta 的初始化，必须先把 netif 和默认事件循环建好，
+    // 否则 esp_netif_create_default_wifi_ap() 会因事件循环不存在而 abort。
+    esp_err_t err = esp_netif_init();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "wifi init 失败: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "netif 初始化失败: %s", esp_err_to_name(err));
+        ui_set_state(UI_OFFLINE);
+        return;
+    }
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "事件循环创建失败: %s", esp_err_to_name(err));
+        ui_set_state(UI_OFFLINE);
+        return;
     }
 
-    esp_netif_create_default_wifi_ap();
+    static esp_netif_t *s_ap_netif;
+    if (s_ap_netif == NULL) {
+        s_ap_netif = esp_netif_create_default_wifi_ap();
+        if (s_ap_netif == NULL) {
+            ESP_LOGE(TAG, "创建 AP 网络接口失败");
+            ui_set_state(UI_OFFLINE);
+            return;
+        }
+    }
+
+    // 未初始化/未启动时 stop 会返回状态错误，忽略即可。
+    esp_err_t stop_err = esp_wifi_stop();
+    if (stop_err != ESP_OK && stop_err != ESP_ERR_WIFI_NOT_INIT &&
+        stop_err != ESP_ERR_WIFI_NOT_STARTED) {
+        ESP_LOGW(TAG, "wifi stop: %s", esp_err_to_name(stop_err));
+    }
+
+    wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
+    err = esp_wifi_init(&init_cfg);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "wifi init 失败: %s", esp_err_to_name(err));
+        ui_set_state(UI_OFFLINE);
+        return;
+    }
+    // AP 配置只放内存，避免反复写 NVS。
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
 
     wifi_config_t ap = {0};
     snprintf((char *)ap.ap.ssid, sizeof(ap.ap.ssid), "%s", AP_SSID);
@@ -143,9 +177,18 @@ void wifi_portal_start(void) {
     ap.ap.max_connection = 4;
     ap.ap.channel = 1;
 
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
-    ESP_ERROR_CHECK(esp_wifi_start());
+    err = esp_wifi_set_mode(WIFI_MODE_AP);
+    if (err == ESP_OK) {
+        err = esp_wifi_set_config(WIFI_IF_AP, &ap);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_start();
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "启动 AP 失败: %s", esp_err_to_name(err));
+        ui_set_state(UI_OFFLINE);
+        return;
+    }
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.lru_purge_enable = true;

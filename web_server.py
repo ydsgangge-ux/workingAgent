@@ -11,7 +11,7 @@ import queue as _queue
 import uuid
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 from flask import Flask, request, session, jsonify, send_from_directory
@@ -33,7 +33,32 @@ app = Flask(
     static_folder=os.path.join(os.path.dirname(__file__), "web", "static"),
     template_folder=os.path.join(os.path.dirname(__file__), "web", "templates"),
 )
-app.secret_key = os.environ.get("AGI_WEB_SECRET", uuid.uuid4().hex)
+def _load_secret_key() -> str:
+    """优先环境变量；否则落盘到 data/.web_secret，保证重启后登录态不失效。"""
+    env_key = os.environ.get("AGI_WEB_SECRET", "").strip()
+    if env_key:
+        return env_key
+    secret_file = Path(__file__).parent / "data" / ".web_secret"
+    try:
+        if secret_file.exists():
+            saved = secret_file.read_text(encoding="utf-8").strip()
+            if saved:
+                return saved
+        secret_file.parent.mkdir(parents=True, exist_ok=True)
+        saved = uuid.uuid4().hex
+        secret_file.write_text(saved, encoding="utf-8")
+        return saved
+    except Exception as exc:  # noqa: BLE001
+        print(f"[WebServer] secret_key 落盘失败，本次使用临时密钥：{exc}")
+        return uuid.uuid4().hex
+
+
+app.secret_key = _load_secret_key()
+app.config.update(
+    PERMANENT_SESSION_LIFETIME=timedelta(days=1),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
 socketio = SocketIO(
     app,
     cors_allowed_origins="*",
@@ -91,6 +116,7 @@ def login():
     user = _auth_manager.verify_passphrase(passphrase)
     if not user:
         return jsonify({"ok": False, "error": "密码短语错误"}), 401
+    session.permanent = True
     session["user_id"] = user.user_id
     session["name"] = user.name
     return jsonify({"ok": True, "name": user.name, "user_id": user.user_id})
@@ -348,7 +374,16 @@ def update_location():
 # ── WebSocket 事件 ──────────────────────────────────────
 @socketio.on("connect")
 def on_connect():
-    pass
+    # cookie 还有效时自动恢复登录，刷新/重连/切后台回来都不用再输密码
+    uid = session.get("user_id")
+    if uid:
+        emit("auth_result", {
+            "ok": True,
+            "name": session.get("name", ""),
+            "user_id": uid,
+        })
+    else:
+        emit("auth_result", {"ok": False, "error": ""})
 
 @socketio.on("login")
 def on_login(data):
@@ -364,6 +399,7 @@ def on_login(data):
     if not user:
         emit("auth_result", {"ok": False, "error": "密码短语错误"})
         return
+    session.permanent = True
     session["user_id"] = user.user_id
     session["name"] = user.name
     emit("auth_result", {"ok": True, "name": user.name, "user_id": user.user_id})
@@ -615,10 +651,34 @@ def on_upload_image(data):
     return _save_web_upload(data)
 
 
+# ── 高风险操作确认（网页端）──────────────────────────
+_pending_confirms: dict = {}
+_pending_confirms_lock = threading.Lock()
+
+
+@socketio.on("confirm:reply")
+def on_confirm_reply(data):
+    """前端确认框回传：允许/拒绝，以及是否本任务都允许"""
+    info = _check_auth()
+    if not info:
+        return
+    data = data or {}
+    cid = str(data.get("id") or "")
+    with _pending_confirms_lock:
+        entry = _pending_confirms.get(cid)
+    if not entry or entry.get("user_id") != info["user_id"]:
+        return
+    entry["approved"] = bool(data.get("approved"))
+    entry["remember"] = bool(data.get("remember"))
+    entry["event"].set()
+
+
 @socketio.on("chat:message")
 def on_chat_message(data):
     info = _check_auth()
     if not info:
+        emit("auth_result", {"ok": False,
+                             "error": "登录已过期，请重新登录"})
         emit("error", {"message": "未登录"})
         return
     if not _agent:
@@ -689,7 +749,9 @@ def on_chat_message(data):
         for step in (r.get("tool_steps", []) or []):
             sr = step.get("result", {})
             if isinstance(sr, dict) and sr.get("image_path"):
-                text += f"\n[img:/api/images/{_Path(sr['image_path']).name}]"
+                marker = f"[img:/api/images/{_Path(sr['image_path']).name}]"
+                if marker not in text:   # 幂等：route 会多次回调，避免重复追加
+                    text += f"\n{marker}"
         r["response"] = text
         return r
 
@@ -723,15 +785,48 @@ def on_chat_message(data):
         if not data.get("chat_id"):
             emit("chat:created", {"chat_id": chat_id, "title": chat["title"]})
 
+    # ── 本任务内的高风险操作确认 ──
+    task_allowed = set()
+
+    def _confirm_tool(tool_name, params):
+        """网页端确认：授权等级放行 → 弹窗询问 → 90 秒超时拒绝"""
+        from engine import confirm_policy
+        if tool_name in task_allowed or confirm_policy.should_auto_allow(tool_name, params):
+            return True
+        d = confirm_policy.describe(tool_name, params)
+        cid = uuid.uuid4().hex[:8]
+        entry = {"user_id": user_id, "event": threading.Event(),
+                 "approved": False, "remember": False}
+        with _pending_confirms_lock:
+            _pending_confirms[cid] = entry
+        try:
+            emit("confirm:request", {
+                "id": cid, "tool": tool_name,
+                "title": d["title"], "summary": d["summary"],
+                "impact": d["impact"], "raw_label": d["raw_label"],
+                "raw": d["raw"], "language": d["language"], "timeout": 90,
+            })
+            entry["event"].wait(timeout=90)
+        finally:
+            with _pending_confirms_lock:
+                _pending_confirms.pop(cid, None)
+        if not entry["approved"]:
+            return False
+        if entry["remember"]:
+            task_allowed.add(tool_name)
+        return True
+
+    from engine.executor import temp_confirm
     try:
-        _multiseg.route(
-            _agent,
-            user_id,
-            message,
-            process_fn=lambda m: _agent.process(m, role="guest"),
-            emit_fn=_emit_final,
-            on_each=_persist_turn,
-        )
+        with temp_confirm(_confirm_tool):
+            _multiseg.route(
+                _agent,
+                user_id,
+                message,
+                process_fn=lambda m: _agent.process(m, role="owner"),
+                emit_fn=_emit_final,
+                on_each=_persist_turn,
+            )
     except Exception as e:
         # 整段失败（连一问都没算出）→ 兜底交付错误提示
         ai_msg = {

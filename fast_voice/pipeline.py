@@ -318,6 +318,8 @@ class FastVoiceSession:
 
         self._emit("user", user_text)
         self._turns.append({"role": "user", "text": user_text})
+        source = "本地流式" if stream_text else "整段识别"
+        print(f"[快速语音] 用户（{self.s.mode}/{source}）：{user_text}")
 
         if self.s.mode == "agent":
             if self._agent is not None:
@@ -336,6 +338,7 @@ class FastVoiceSession:
                 print(f"[快速语音/HA] 快捷指令失败：{exc}")
                 home_reply = None
             if home_reply:
+                print(f"[快速语音/HA] 命中快捷指令：{home_reply}")
                 self._emit("ai", home_reply)
                 self._turns.append({"role": "assistant", "text": home_reply})
                 self._say(home_reply)
@@ -347,6 +350,7 @@ class FastVoiceSession:
         if intent:
             filler = pick_filler(self._last_filler)
             self._last_filler = filler
+            print(f"[快速语音/记忆] 触发回忆，先播过渡语：{filler}")
             retrieve_task = asyncio.create_task(
                 asyncio.to_thread(self.memory.search, memory_query(user_text))
             )
@@ -355,6 +359,10 @@ class FastVoiceSession:
                 memory_block = await asyncio.wait_for(retrieve_task, timeout=8.0)
             except Exception as exc:  # noqa: BLE001
                 print(f"[快速语音/记忆] 检索失败：{exc}")
+            if memory_block:
+                print(f"[快速语音/记忆] 检索结果：\n{memory_block}")
+            else:
+                print("[快速语音/记忆] 未检索到相关内容")
             self._emit("status", "查了一下记忆")
 
         messages = self._build_messages(user_text, memory_block)
@@ -368,6 +376,7 @@ class FastVoiceSession:
         try:
             async for kind, value in self._llm_stream(messages):
                 if kind == "error":
+                    print(f"[快速语音/LLM] 失败：{value}")
                     self._emit("error", value)
                     self._say("抱歉，我这边网络不太顺，再说一次好吗？")
                     return
@@ -398,6 +407,7 @@ class FastVoiceSession:
 
         full_text = "".join(reply_parts).strip()
         if full_text:
+            print(f"[快速语音] AI：{full_text}")
             self._turns.append({"role": "assistant", "text": full_text})
             self._emit("ai", full_text)
 
@@ -450,6 +460,7 @@ class FastVoiceSession:
     def _say(self, text: str) -> None:
         speaker = self._speaker
         if speaker is not None:
+            print(f"[快速语音/TTS] {text}")
             speaker.say(text)
 
     async def _reply_agent(self, user_text: str) -> None:
@@ -465,6 +476,7 @@ class FastVoiceSession:
         if not reply:
             self._emit("status", "Agent 没有返回内容")
             return
+        print(f"[快速语音] AI（agent）：{reply}")
         self._emit("ai", reply)
         self._turns.append({"role": "assistant", "text": reply})
         for sentence in _split_reply(reply):
