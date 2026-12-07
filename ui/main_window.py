@@ -1757,6 +1757,8 @@ class SettingsPage(QWidget):
     settings_changed = pyqtSignal(dict)
     # Qoder 模型列表后台加载完成
     _qoder_models_ready = pyqtSignal(list)
+    # 实时语音 API Key 测试完成 (ok, message)
+    _rv_test_done = pyqtSignal(bool, str)
 
     def __init__(self, db_file: str = "", auth_ref=None, parent=None):
         super().__init__(parent)
@@ -2284,6 +2286,16 @@ class SettingsPage(QWidget):
         rv_lay.addWidget(QLabel("模型版本："), 8, 0)
         self._rv_model = QLineEdit(str(_rv.get("model") or "1.2.6.1"))
         rv_lay.addWidget(self._rv_model, 8, 1)
+
+        self._rv_test_btn = QPushButton("🔌 测试 API Key")
+        self._rv_test_btn.setFixedWidth(120)
+        self._rv_test_btn.clicked.connect(self._test_rv_key)
+        rv_lay.addWidget(self._rv_test_btn, 9, 0)
+        self._rv_test_msg = QLabel("")
+        self._rv_test_msg.setWordWrap(True)
+        self._rv_test_msg.setStyleSheet("font-size:11px;color:#8b949e;")
+        rv_lay.addWidget(self._rv_test_msg, 9, 1)
+        self._rv_test_done.connect(self._on_rv_test_done)
 
         # 保存按钮
         btn_save = QPushButton("💾  保存设置")
@@ -3281,6 +3293,40 @@ class SettingsPage(QWidget):
         self.settings_changed.emit(self._cfg)
         self._save_msg.setText("✅ 主题已切换")
         QTimer.singleShot(2500, lambda: self._save_msg.setText(""))
+
+    def _test_rv_key(self):
+        """后台测试实时语音 API Key，不阻塞界面"""
+        key = self._rv_api_key.text().strip()
+        if not key:
+            self._rv_test_msg.setText("请先填写 API Key")
+            self._rv_test_msg.setStyleSheet("font-size:11px;color:#f85149;")
+            return
+        self._rv_test_btn.setEnabled(False)
+        self._rv_test_btn.setText("测试中…")
+        self._rv_test_msg.setText("正在连接火山语音服务…")
+        self._rv_test_msg.setStyleSheet("font-size:11px;color:#8b949e;")
+        model = self._rv_model.text().strip() or "1.2.6.1"
+        voice = (self._rv_voice.currentData()
+                 or self._rv_voice.currentText().strip())
+
+        def _work():
+            try:
+                from realtime_voice.client import test_connection
+                ok, message = test_connection(key, model=model, voice=voice)
+            except Exception as exc:  # noqa: BLE001
+                ok, message = False, str(exc)
+            self._rv_test_done.emit(bool(ok), str(message))
+
+        import threading
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _on_rv_test_done(self, ok: bool, message: str):
+        self._rv_test_btn.setEnabled(True)
+        self._rv_test_btn.setText("🔌 测试 API Key")
+        self._rv_test_msg.setText(("✅ " if ok else "❌ ") + message)
+        self._rv_test_msg.setStyleSheet(
+            "font-size:11px;" + ("color:#3fb950;" if ok else "color:#f85149;")
+        )
 
     def _on_save_clicked(self):
         """保存按钮兜底：任何异常都只提示，不让程序闪退"""

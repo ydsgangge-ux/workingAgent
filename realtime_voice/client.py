@@ -174,6 +174,55 @@ class RealtimeVoiceClient:
             self._stop.set()
 
     # ── 连接与会话 ────────────────────────────────────────
+    @staticmethod
+    def _connect_error_text(exc: Exception) -> str:
+        """把 WebSocket 建连失败翻译成人能看懂的鉴权/网络错误。"""
+        resp = getattr(exc, "response", None)
+        status = getattr(resp, "status_code", None)
+        body = getattr(resp, "body", b"") or b""
+        detail = ""
+        try:
+            if isinstance(body, (bytes, bytearray)):
+                body = bytes(body).decode("utf-8", "replace")
+            data = json.loads(body) if body else {}
+            err = data.get("error") if isinstance(data, dict) else None
+            if isinstance(err, dict):
+                detail = str(err.get("message") or err.get("type") or "")
+                code = err.get("code")
+                if code:
+                    detail += f"（code {code}）"
+            elif isinstance(err, str):
+                detail = err
+            elif isinstance(data, dict) and data.get("message"):
+                detail = str(data["message"])
+        except Exception:
+            detail = ""
+        logid = ""
+        try:
+            logid = resp.headers.get("X-Tt-Logid") or ""
+        except Exception:
+            pass
+
+        if status == 401:
+            text = "实时语音鉴权失败（HTTP 401）"
+            if detail:
+                text += f"：{detail}"
+            text += ("。请确认使用的是火山引擎「语音技术」控制台的 API Key"
+                     "（不是方舟/大模型的 Key），且 Key 未删除、账号已开通端到端实时语音")
+        elif status == 403:
+            text = "实时语音无权限（HTTP 403）"
+            if detail:
+                text += f"：{detail}"
+        elif status:
+            text = f"连接实时语音失败（HTTP {status}）"
+            if detail:
+                text += f"：{detail}"
+        else:
+            text = f"连接实时语音失败：{exc}"
+        if logid:
+            text += f"（Logid: {logid}）"
+        return text
+
     async def _connect(self) -> None:
         if not self.s.api_key:
             raise RuntimeError(
@@ -183,15 +232,18 @@ class RealtimeVoiceClient:
         headers = {"X-Api-Key": self.s.api_key}
         common = {"ping_interval": None, "max_size": 16 * 1024 * 1024}
         try:
-            # websockets >= 13 使用 additional_headers
-            self.ws = await websockets.connect(
-                self.s.endpoint, additional_headers=headers, **common
-            )
-        except TypeError:
-            # 兼容旧版 websockets
-            self.ws = await websockets.connect(
-                self.s.endpoint, extra_headers=headers, **common
-            )
+            try:
+                # websockets >= 13 使用 additional_headers
+                self.ws = await websockets.connect(
+                    self.s.endpoint, additional_headers=headers, **common
+                )
+            except TypeError:
+                # 兼容旧版 websockets
+                self.ws = await websockets.connect(
+                    self.s.endpoint, extra_headers=headers, **common
+                )
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(self._connect_error_text(exc)) from exc
         print(f"[连接] {self.s.endpoint}")
         self._emit("status", "正在连接语音服务…")
         try:
@@ -598,3 +650,70 @@ class RealtimeVoiceClient:
     def _show_inline(prefix: str, text: str) -> None:
         sys.stdout.write("\r" + prefix + text)
         sys.stdout.flush()
+
+
+class _SilentAudio:
+    """测试用空音频设备：不碰声卡。"""
+
+    def __init__(self):
+        self.mic_queue = thread_queue.Queue()
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def play(self, data: bytes) -> None:
+        pass
+
+    def clear_playback(self) -> None:
+        pass
+
+
+def test_connection(api_key: str = "", model: str = "", voice: str = "",
+                    endpoint: str = "", timeout: float = 15.0):
+    """同步测试实时语音 API Key：建连 + session.create，不启动音频。
+
+    返回 (是否成功, 给人看的说明)，可直接给设置页的“测试连接”按钮用。
+    """
+    from .config import load_settings
+
+    if (api_key or "").strip():
+        s = Settings()
+        s.api_key = api_key.strip()
+        if model:
+            s.model = model
+        if voice:
+            s.voice = voice
+        if endpoint:
+            s.endpoint = endpoint
+    else:
+        s = load_settings()
+    s.memory_enabled = False
+    s.ring_seconds = 0
+    s.ringback = False
+    s.greeting = ""
+    s.verbose = False
+
+    async def _run():
+        client = RealtimeVoiceClient(s, audio=_SilentAudio())
+        try:
+            await asyncio.wait_for(client._connect(), timeout=timeout)
+            await asyncio.wait_for(client._create_session(), timeout=timeout)
+            return True, f"连接成功（会话已建立，模型 {s.model}）"
+        except asyncio.TimeoutError:
+            return False, f"连接超时（{timeout:g} 秒）：请检查网络或服务状态"
+        except Exception as exc:  # noqa: BLE001
+            return False, str(exc)
+        finally:
+            try:
+                if client.ws is not None:
+                    await client.ws.close()
+            except Exception:
+                pass
+
+    try:
+        return asyncio.run(_run())
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)

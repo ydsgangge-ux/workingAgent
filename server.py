@@ -391,6 +391,21 @@ async def save_config(req: ConfigUpdate, current: dict = Depends(_require_admin)
 
     return {"ok": True}
 
+class RealtimeTestRequest(BaseModel):
+    api_key: str = ""
+    model: str = ""
+    voice: str = ""
+
+@app.post("/api/realtime/test")
+async def test_realtime(req: RealtimeTestRequest, current: dict = Depends(_require_admin)):
+    """测试实时语音 API Key：建连 + 建会话，不发起通话"""
+    import asyncio
+    from realtime_voice.client import test_connection
+    ok, message = await asyncio.to_thread(
+        test_connection, req.api_key.strip(), req.model.strip(), req.voice.strip()
+    )
+    return {"ok": ok, "message": message}
+
 # ── 主动学习（网页端）──────────────────────────────────────
 class LearnRunRequest(BaseModel):
     topics: list[str] = []
@@ -1808,6 +1823,10 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
         <div class="field">
           <label>API Key</label>
           <input id="cfg-rv-apikey" class="input" type="password" placeholder="火山引擎语音控制台 API Key">
+          <div style="margin-top:8px;display:flex;align-items:center;gap:10px">
+            <button class="btn" id="rv-test-btn" onclick="testRealtimeKey()">🔌 测试连接</button>
+            <span id="rv-test-msg" style="font-size:12px;color:var(--dim)"></span>
+          </div>
         </div>
         <div class="field">
           <label>音色 ID</label>
@@ -2802,6 +2821,31 @@ async function loadSettings(){
     document.getElementById('cfg-fv-memory').checked=_fv.memory_enabled!==false;
     document.getElementById('cfg-fv-interrupt').checked=_fv.interrupt!==false;
   }catch(e){console.error('loadSettings',e);}
+}
+
+async function testRealtimeKey(){
+  var btn=document.getElementById('rv-test-btn');
+  var msg=document.getElementById('rv-test-msg');
+  var key=document.getElementById('cfg-rv-apikey').value.trim();
+  if(!key){msg.textContent='请先填写 API Key';msg.style.color='var(--danger)';return;}
+  btn.disabled=true;btn.textContent='测试中…';
+  msg.textContent='正在连接火山语音服务…';msg.style.color='var(--dim)';
+  try{
+    var r=await fetch('/api/realtime/test',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({
+        api_key:key,
+        model:document.getElementById('cfg-rv-model').value.trim(),
+        voice:document.getElementById('cfg-rv-voice').value.trim()
+      })
+    });
+    var d=await r.json();
+    msg.textContent=(d.ok?'✅ ':'❌ ')+(d.message||'');
+    msg.style.color=d.ok?'var(--ok)':'var(--danger)';
+  }catch(e){
+    msg.textContent='❌ 请求失败：'+e;msg.style.color='var(--danger)';
+  }
+  btn.disabled=false;btn.textContent='🔌 测试连接';
 }
 
 async function saveSettings(){
