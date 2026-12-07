@@ -627,10 +627,21 @@ async def get_providers():
 
 # ── 对外启动接口（由 main.py 的 _on_engine_ready 调用）───────
 def _port_in_use(host: str, port: int) -> bool:
-    """启动前检测端口，避免 uvicorn 在子线程里 sys.exit 打出整段 traceback"""
+    """启动前检测端口，避免 uvicorn 在子线程里 sys.exit 打出整段 traceback
+
+    先用 connect 判断是否真有监听者；TIME_WAIT 不会阻止带 SO_REUSEADDR 的绑定，
+    所以 bind 复核必须和 uvicorn/werkzeug 一样设置 SO_REUSEADDR。
+    """
     import socket
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
+    try:
+        with socket.create_connection((probe_host, port), timeout=0.5):
+            return True
+    except OSError:
+        pass
+
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         s.bind((host, port))
         return False

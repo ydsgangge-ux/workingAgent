@@ -984,6 +984,31 @@ def _on_timed_task_for_web(task: dict):
 
 
 # ── 对外启动接口 ────────────────────────────────────────
+def _port_occupied(host: str, port: int) -> bool:
+    """探测端口是否真的被监听。
+
+    不能只用 bind 判断：旧连接 TIME_WAIT 时普通 bind 会失败，
+    但 Werkzeug 启动时带 SO_REUSEADDR，本来可以正常绑定。
+    所以先用 connect 判断有没有真正的监听者，再用带 SO_REUSEADDR 的 bind 复核。
+    """
+    import socket
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
+    try:
+        with socket.create_connection((probe_host, port), timeout=0.5):
+            return True
+    except OSError:
+        pass
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind((host, port))
+        return False
+    except OSError:
+        return True
+    finally:
+        s.close()
+
+
 def start_web_chat(agent, auth_manager, scheduler=None, host="0.0.0.0", port=18767):
     """在 daemon 线程里启动 Flask-SocketIO 服务，不阻塞 Qt 主线程"""
     global _agent, _auth_manager, _scheduler
@@ -993,16 +1018,11 @@ def start_web_chat(agent, auth_manager, scheduler=None, host="0.0.0.0", port=187
 
     def _run():
         import socket
-        # 启动前先探测端口，避免上一个实例未退出时静默失败
-        probe = socket.socket()
-        try:
-            probe.bind((host, port))
-        except OSError as e:
-            probe.close()
-            print(f"[WebChat] ⚠️ 端口 {port} 已被占用，网页聊天未启动：{e}")
+        # 启动前探测端口，避免上一个实例未退出时静默失败
+        if _port_occupied(host, port):
+            print(f"[WebChat] ⚠️ 端口 {port} 已被占用，网页聊天未启动")
             print("[WebChat] 请关闭残留的旧进程后重启应用")
             return
-        probe.close()
 
         try:
             ip = socket.gethostbyname(socket.gethostname())
