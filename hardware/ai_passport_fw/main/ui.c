@@ -19,6 +19,7 @@ static lv_obj_t *s_scr;
 static lv_obj_t *s_mode_label;
 static lv_obj_t *s_state_label;
 static lv_obj_t *s_volume_label;
+static lv_obj_t *s_battery_label;
 static lv_obj_t *s_orb_outer;
 static lv_obj_t *s_orb_inner;
 static lv_obj_t *s_level_fill;
@@ -26,6 +27,7 @@ static lv_obj_t *s_dot;
 
 static ui_state_t s_state = UI_WIFI;
 static int s_level = -1;
+static int s_battery = -2;
 static int s_inner_size = 96;
 static uint32_t s_accent = C_DIM;
 
@@ -80,6 +82,12 @@ void ui_init(void) {
     lv_obj_set_style_text_color(s_volume_label, lv_color_hex(C_DIM), 0);
     lv_label_set_text(s_volume_label, "VOL 80");
     lv_obj_set_pos(s_volume_label, 156, 16);
+
+    s_battery_label = lv_label_create(s_scr);
+    lv_obj_set_style_text_font(s_battery_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_battery_label, lv_color_hex(C_DIM), 0);
+    lv_label_set_text(s_battery_label, "BAT --");
+    lv_obj_set_pos(s_battery_label, 16, 38);
 
     // 模式徽章
     lv_obj_t *badge = lv_obj_create(s_scr);
@@ -215,6 +223,25 @@ void ui_set_volume(int volume) {
     if (!bsp_lvgl_lock(50)) return;
     if (s_volume_label) {
         lv_label_set_text_fmt(s_volume_label, "VOL %d", volume);
+    }
+    bsp_lvgl_unlock();
+}
+
+void ui_set_battery(int percent) {
+    if (percent > 100) percent = -1;
+    if (percent == s_battery) return;
+    s_battery = percent;
+
+    if (!bsp_lvgl_lock(50)) return;
+    if (s_battery_label) {
+        uint32_t color = C_DIM;
+        if (percent < 0) {
+            lv_label_set_text(s_battery_label, "BAT --");
+        } else {
+            lv_label_set_text_fmt(s_battery_label, "BAT %d%%", percent);
+            color = percent <= 15 ? C_RED : (percent <= 30 ? C_AMBER : C_GREEN);
+        }
+        lv_obj_set_style_text_color(s_battery_label, lv_color_hex(color), 0);
     }
     bsp_lvgl_unlock();
 }

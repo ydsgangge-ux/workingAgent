@@ -183,6 +183,20 @@ static void status_task(void *arg) {
     }
 }
 
+static void battery_task(void *arg) {
+    (void)arg;
+    // CW2017 首次上电要等电量计完成一次计算，可能耗时数秒，放到后台做，
+    // 不阻塞 Wi-Fi 连接和界面。
+    esp_err_t err = bsp_battery_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "电量计初始化未完成: %s", esp_err_to_name(err));
+    }
+    for (;;) {
+        ui_set_battery(bsp_battery_soc());
+        vTaskDelay(pdMS_TO_TICKS(30000));
+    }
+}
+
 void app_main(void) {
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -219,6 +233,10 @@ void app_main(void) {
     s_power_q = xQueueCreate(4, sizeof(int));
     if (!s_power_q || xTaskCreate(power_task, "power", 3072, NULL, 4, NULL) != pdPASS) {
         ESP_LOGE(TAG, "电源任务创建失败");
+    }
+
+    if (xTaskCreate(battery_task, "battery", 3072, NULL, 2, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "电量任务创建失败");
     }
 
     char ssid[33] = {0};

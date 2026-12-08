@@ -16,3 +16,4 @@ void ui_set_state(ui_state_t state);
 void ui_set_mode(const char *mode);
 void ui_set_level(int level);
 void ui_set_volume(int volume);
+void ui_set_battery(int percent);
