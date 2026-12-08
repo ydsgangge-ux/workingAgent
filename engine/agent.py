@@ -967,11 +967,14 @@ class ConsciousnessAgent:
                                "csv", "json", "html", "zip")
                 _IMG_TYPES = ("png", "jpg", "jpeg", "webp", "gif", "image")
                 _VIDEO_TYPES = ("mp4", "mov", "webm", "avi", "mkv", "video")
+                _published_names = set()
 
                 def _publish(src, kind):
                     nonlocal tool_result_section
                     src = _Path(str(src))
                     if not src.exists():
+                        return
+                    if src.name in _published_names:
                         return
                     dst = download_dir / src.name
                     try:
@@ -984,6 +987,7 @@ class ConsciousnessAgent:
                         tool_result_section += (
                             f"\n（交付失败：{src.name} 未能保存到交付目录）")
                         return
+                    _published_names.add(src.name)
                     rel = tool_scope.delivery_relpath(src.name)
                     if kind == "img":
                         marker = f"[image:{rel}:{rel}]"
@@ -1014,12 +1018,17 @@ class ConsciousnessAgent:
                     if not file_type and file_path:
                         file_type = _Path(str(file_path)).suffix.lower().lstrip(".")
                     images = step_result.get("images", []) or []
+                    image_path = step_result.get("image_path", "")
                     if file_path and file_type in _FILE_TYPES:
                         _publish(file_path, "file")
                     if file_path and file_type in _IMG_TYPES:
                         _publish(file_path, "img")
                     if file_path and file_type in _VIDEO_TYPES:
                         _publish(file_path, "video")
+                    # generate_image / generate_image_comfy 只返回 image_path，
+                    # 发布环节必须单独处理，否则图片不会进入待交付队列。
+                    if image_path and not isinstance(image_path, (list, dict)):
+                        _publish(image_path, "img")
                     for img in images:
                         if isinstance(img, dict):
                             img = img.get("path", "")
@@ -1141,7 +1150,11 @@ class ConsciousnessAgent:
         # 交付标记由系统补进回复：模型漏掉时会话里只听到“发了文件”，实际没发
         for marker in delivery_markers:
             rel = marker.split(":", 2)[1]
-            if rel not in response:
+            # 必须匹配完整标记，不能只看文件名：模型把本地路径/文件名写进正文时，
+            # 文件名子串会误判为“已交付”，反而把兜底补标记逻辑屏蔽掉。
+            _tag = marker.split(":", 1)[0]
+            _pat = re.escape(_tag) + ":" + re.escape(rel) + r":[^\]]+\]"
+            if not re.search(_pat, response):
                 response = (response.rstrip() + "\n" + marker).strip()
                 self._log("交付", f"补回标记: {rel}")
         self._log("回应", response[:200] + ("..." if len(response) > 200 else ""))
