@@ -48,6 +48,22 @@ EV_RESPONSE_DONE = "response.done"
 EV_ERROR = "error"
 
 
+def _yaml_safe(value: Any) -> Any:
+    """火山 session.create 内部按 YAML 解析字符串，单个反斜杠会被当成转义符。
+
+    Windows 路径（d:\\AB）、正则（\\d）、代码片段里的反斜杠都会触发
+    “yaml: found unknown escape character”。这里把反斜杠加倍，
+    YAML 解析后仍是原来的单个反斜杠，不改变实际内容。
+    """
+    if isinstance(value, str):
+        return value.replace("\\", "\\\\")
+    if isinstance(value, list):
+        return [_yaml_safe(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _yaml_safe(v) for k, v in value.items()}
+    return value
+
+
 class RealtimeVoiceClient:
     def __init__(self, settings: Settings, audio=None, on_event=None):
         self.s = settings
@@ -277,12 +293,14 @@ class RealtimeVoiceClient:
             dialog["dialog_context"] = self._snapshot.dialog_context
         extension = {"asr": {}, "tts": {}, "dialog": dialog}
         await self._send(
-            {
-                "type": EV_SESSION_CREATE,
-                "event_id": self._next_event_id(),
-                "session": session,
-                "extension": extension,
-            }
+            _yaml_safe(
+                {
+                    "type": EV_SESSION_CREATE,
+                    "event_id": self._next_event_id(),
+                    "session": session,
+                    "extension": extension,
+                }
+            )
         )
 
         while True:
