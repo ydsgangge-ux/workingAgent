@@ -106,6 +106,7 @@ class QQOfficialBot:
         self._seq_map = {}
         self._instance_sock = None
         self._pending_confirm = {}
+        self._task_confirm = {}
         self._last_voice = {}
 
     # ── 生命周期 ──────────────────────────────────────
@@ -284,10 +285,12 @@ class QQOfficialBot:
         if user_openid:
             handled, verdict = self._resolve_confirm(user_openid, content)
             if handled:
-                tip = ("请回复 y 允许 / n 拒绝（确认结束后再发其他指令）"
-                       if verdict is None else
-                       ("✅ 已允许执行" if verdict else "🚫 已拒绝执行"))
-                await self._send_text(route, target, msg_id, tip)
+                # 不再额外回“已允许/已拒绝”：QQ 官方机器人每条消息最多 5 次回复，
+                # 确认结果由后续工具执行和最终回复体现。
+                if verdict is None:
+                    await self._send_text(
+                        route, target, msg_id,
+                        "请回复 y 允许本任务全部执行 / n 拒绝")
                 return
 
         # 账号绑定 / 解绑指令：拦截后直接回复
@@ -324,6 +327,9 @@ class QQOfficialBot:
             print(f"[QQOfficial] A层异常: {e}")
             reply = f"抱歉，我遇到了一点问题：{e}"
             result = {}
+        finally:
+            # 任务结束即失效，下一条用户消息重新确认
+            self._task_confirm.pop((user_openid, msg_id or ""), None)
 
         # 文本回复（最多 2 段，给媒体留回复次数）
         text, artifacts = self._extract_artifacts(reply)
@@ -600,21 +606,28 @@ class QQOfficialBot:
         return True, None
 
     def _confirm(self, route, target, msg_id, uid, tool_name, params) -> bool:
+        # 同一条用户消息（一个任务）只确认一次：
+        # QQ 官方机器人每条消息最多 5 次回复，逐次确认会把额度耗尽。
+        key = (uid, msg_id or "")
+        cached = self._task_confirm.get(key)
+        if cached is not None:
+            return cached
+
         entry = {"event": threading.Event(), "result": None}
         self._pending_confirm[uid] = entry
         summary = json.dumps(params, ensure_ascii=False)
         if len(summary) > 600:
             summary = summary[:600] + "…"
         self._send_sync(route, target, msg_id,
-                        f"⚠️ 需要你的许可\n工具：{tool_name}\n参数：{summary}\n\n"
-                        f"回复 y 允许 / n 拒绝（{self.CONFIRM_TIMEOUT} 秒未回复自动拒绝）")
+                        f"⚠️ 需要你的许可（本任务只需确认一次）\n"
+                        f"工具：{tool_name}\n参数：{summary}\n\n"
+                        f"回复 y 允许本任务内全部高风险操作 / n 拒绝"
+                        f"（{self.CONFIRM_TIMEOUT} 秒未回复自动拒绝）")
         entry["event"].wait(self.CONFIRM_TIMEOUT)
         ok = bool(entry["result"])
         self._pending_confirm.pop(uid, None)
-        self._send_sync(route, target, msg_id,
-                        "✅ 已允许执行" if ok else
-                        ("⏱️ 确认超时，已自动拒绝" if entry["result"] is None
-                         else "🚫 已拒绝执行"))
+        # 本次任务内后续高风险工具直接沿用这个结果，不再发确认消息
+        self._task_confirm[key] = ok
         return ok
 
     def _send_sync(self, route, target, msg_id, text):
