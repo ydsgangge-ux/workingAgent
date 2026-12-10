@@ -11,6 +11,8 @@ B 层可以调用的所有工具函数
 import os
 import sys
 import json
+import re
+import time
 import subprocess
 import shutil
 import glob
@@ -3784,31 +3786,43 @@ TOOL_DEPS.update({
 
 _HA_CONFIG_PATH = _get_app_dir() / "ha_config.json"
 _ha_instance = None
+_HA_CONFIG_MTIME = 0.0
 
 
 def _get_ha():
-    global _ha_instance
-    if _ha_instance is not None:
+    global _ha_instance, _HA_CONFIG_MTIME
+    # 按配置文件修改时间重载：后台扫描/新增设备后保存即可生效，无需重启进程
+    try:
+        mtime = _HA_CONFIG_PATH.stat().st_mtime
+    except OSError:
+        _ha_instance = None
+        return None
+    if _ha_instance is not None and mtime == _HA_CONFIG_MTIME:
         return _ha_instance
     try:
         import requests as _req
     except ImportError:
         return None
-    if not _HA_CONFIG_PATH.exists():
-        return None
     try:
         with open(_HA_CONFIG_PATH, "r", encoding="utf-8") as f:
             config = json.load(f)
+        base_url = str(config.get("base_url") or "").rstrip("/")
+        token = str(config.get("token") or "")
+        if not base_url or not token:
+            _ha_instance = None
+            print("[HA] 配置不完整：请填写 base_url 和 token")
+            return None
         _ha_instance = {
-            "base_url": config["base_url"].rstrip("/"),
-            "token": config["token"],
+            "base_url": base_url,
+            "token": token,
             "devices": config.get("devices", {}),
             "headers": {
-                "Authorization": f"Bearer {config['token']}",
+                "Authorization": f"Bearer {token}",
                 "Content-Type": "application/json",
             },
             "requests": _req,
         }
+        _HA_CONFIG_MTIME = mtime
         return _ha_instance
     except Exception as e:
         print(f"[HA] 配置加载失败: {e}")
@@ -3827,10 +3841,101 @@ def _ha_call_service(domain: str, service: str, entity_id: str,
     try:
         resp = ha["requests"].post(url, headers=ha["headers"],
                                    json=data, timeout=5)
-        return resp.status_code in (200, 201)
+        ok = resp.status_code in (200, 201)
+        if ok:
+            # 控制成功后让实体列表缓存失效，下一次按名称解析/查状态能拿到新状态
+            _ha_invalidate_states()
+        return ok
     except Exception as e:
         print(f"[HA] 调用失败: {e}")
         return False
+
+
+_HA_STATE_CACHE = {"ts": 0.0, "states": [], "base_url": ""}
+_HA_STATE_LOCK = threading.Lock()
+_HA_ENTITY_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+
+
+def _ha_all_states(force: bool = False) -> list:
+    """拉取全部实体（30 秒缓存），用于按 friendly_name 反查 entity_id。"""
+    ha = _get_ha()
+    if not ha:
+        return []
+    now = time.time()
+    with _HA_STATE_LOCK:
+        if (not force and _HA_STATE_CACHE["states"]
+                and _HA_STATE_CACHE["base_url"] == ha["base_url"]
+                and now - _HA_STATE_CACHE["ts"] < 30):
+            return list(_HA_STATE_CACHE["states"])
+    try:
+        resp = ha["requests"].get(
+            f"{ha['base_url']}/api/states",
+            headers=ha["headers"], timeout=8)
+        if resp.status_code == 200:
+            states = resp.json()
+            if isinstance(states, list):
+                with _HA_STATE_LOCK:
+                    _HA_STATE_CACHE["states"] = states
+                    _HA_STATE_CACHE["ts"] = now
+                    _HA_STATE_CACHE["base_url"] = ha["base_url"]
+                return states
+        print(f"[HA] 读取实体列表失败: HTTP {resp.status_code}")
+    except Exception as e:
+        print(f"[HA] 读取实体列表失败: {e}")
+    with _HA_STATE_LOCK:
+        return list(_HA_STATE_CACHE["states"])
+
+
+def _ha_invalidate_states() -> None:
+    with _HA_STATE_LOCK:
+        _HA_STATE_CACHE["ts"] = 0.0
+
+
+def _ha_friendly_name(state: dict) -> str:
+    attrs = state.get("attributes") or {}
+    return str(attrs.get("friendly_name") or "").strip()
+
+
+def _ha_resolve(name_or_id: str) -> str:
+    """把设备别名/中文名解析成 entity_id。
+
+    优先级：显式映射 > 合法 entity_id > friendly_name 精确匹配 > 唯一包含匹配。
+    有歧义时不做猜测，原样返回并记录候选，避免控制错设备。
+    """
+    ha = _get_ha()
+    key = re.sub(r"\s+", " ", str(name_or_id or "").strip())
+    if not ha or not key:
+        return key
+
+    mapped = ha["devices"].get(key)
+    if mapped:
+        return str(mapped)
+    # 已经是标准 entity_id，直接交给 HA
+    if _HA_ENTITY_RE.match(key):
+        return key
+
+    states = _ha_all_states()
+    key_cf = key.casefold()
+
+    exact = list(dict.fromkeys(
+        e.get("entity_id", "") for e in states
+        if e.get("entity_id") and _ha_friendly_name(e).casefold() == key_cf
+    ))
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        print(f"[HA] 设备名“{key}”精确匹配到多个实体: {', '.join(exact[:6])}")
+        return key
+
+    contains = list(dict.fromkeys(
+        e.get("entity_id", "") for e in states
+        if e.get("entity_id") and key_cf in _ha_friendly_name(e).casefold()
+    ))
+    if len(contains) == 1:
+        return contains[0]
+    if len(contains) > 1:
+        print(f"[HA] 设备名“{key}”包含匹配到多个实体: {', '.join(contains[:6])}")
+    return key
 
 
 def _ha_get_state(entity_id: str) -> dict:
@@ -3844,13 +3949,6 @@ def _ha_get_state(entity_id: str) -> dict:
     except Exception as e:
         print(f"[HA] 读取状态失败: {e}")
         return {}
-
-
-def _ha_resolve(name_or_id: str) -> str:
-    ha = _get_ha()
-    if not ha:
-        return name_or_id
-    return ha["devices"].get(name_or_id, name_or_id)
 
 
 def _ha_check():
@@ -4039,11 +4137,11 @@ def ha_get_state(device: str = "") -> Dict:
         current = state.get("state", "unknown")
         attrs = state.get("attributes", {})
         result = f"{device} 当前状态: {current}"
-        if "brightness" in attrs:
+        if attrs.get("brightness") is not None:
             result += f"，亮度 {round(attrs['brightness'] / 255 * 100)}%"
-        if "temperature" in attrs:
+        if attrs.get("temperature") is not None:
             result += f"，温度 {attrs['temperature']}C"
-        if "current_position" in attrs:
+        if attrs.get("current_position") is not None:
             result += f"，开合度 {attrs['current_position']}%"
         return {"ok": True, "message": result}
     else:

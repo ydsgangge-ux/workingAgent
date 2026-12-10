@@ -616,6 +616,45 @@ async def save_hardware(req: HardwareUpdate, current: dict = Depends(_require_ad
         print(f"[Config] 保存 ha_config.json 失败: {e}")
         raise HTTPException(status_code=500, detail=f"保存失败: {e}")
 
+@app.get("/api/ha/scan")
+async def scan_ha_devices(current: dict = Depends(_require_admin)):
+    """扫描 HomeAssistant 已接入的可控实体，供设备映射一键添加（不返回 token）"""
+    ha_path = _get_project_root() / "ha_config.json"
+    cfg = {}
+    if ha_path.exists():
+        try:
+            cfg = json.loads(ha_path.read_text(encoding="utf-8"))
+        except Exception:
+            raise HTTPException(status_code=400, detail="ha_config.json 格式错误，请检查")
+    base_url = str(cfg.get("base_url") or "").strip()
+    token = str(cfg.get("token") or "").strip()
+    if not base_url or not token:
+        raise HTTPException(status_code=400, detail="请先填写 HA 地址和长期访问令牌")
+
+    try:
+        import asyncio
+        from engine.device_scanner import scan_homeassistant
+        loop = asyncio.get_event_loop()
+        # 网络请求放到线程池，避免阻塞事件循环
+        devices = await loop.run_in_executor(None, scan_homeassistant)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"扫描失败: {e}")
+
+    # 只返回 HA 工具真正能控制的域，避免把传感器/摄像头塞进设备映射
+    controllable = {"light", "switch", "cover", "climate"}
+    devices = [d for d in devices if d.get("kind") in controllable]
+    devices.sort(key=lambda d: (d.get("kind") or "", d.get("name") or ""))
+
+    known = cfg.get("devices", {}) or {}
+    mapped = {str(v) for v in known.values()}
+    return {
+        "ok": True,
+        "count": len(devices),
+        "devices": devices,
+        "known": known,
+        "mapped": sorted(mapped),
+    }
+
 @app.get("/api/providers")
 async def get_providers():
     """返回所有可选的 LLM / Vision / TTS 提供商信息（无需登录）"""
@@ -2021,8 +2060,13 @@ textarea.input{resize:vertical;min-height:60px;font-family:'Sora',sans-serif}
 
       <div class="card">
         <div class="section-title">🔌 设备列表</div>
+        <div class="hint" style="margin-bottom:.6rem">设备名可以写中文（如“客厅灯”），AI 会优先按这里的映射控制；没映射时也会自动按 HA 里的 friendly_name 匹配。</div>
         <div id="ha-devices"></div>
-        <button class="btn btn-outline btn-sm" onclick="addDeviceRow()" style="margin-top:.8rem">+ 添加设备</button>
+        <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin-top:.8rem">
+          <button class="btn btn-outline btn-sm" onclick="addDeviceRow()">+ 添加设备</button>
+          <button class="btn btn-outline btn-sm" id="ha-scan-btn" onclick="scanHaDevices()">🔍 扫描 HA 设备</button>
+        </div>
+        <div id="ha-scan-box" style="display:none;margin-top:.8rem"></div>
       </div>
 
       <div style="display:flex;gap:.8rem;align-items:center">
@@ -3202,6 +3246,124 @@ async function saveHardware(){
     else{msg.textContent='❌ 保存失败';msg.style.color='var(--danger)';}
   }catch(e){msg.textContent='❌ 网络错误';msg.style.color='var(--danger)';}
   setTimeout(function(){msg.textContent='';},3000);
+}
+
+// ── HA 设备扫描 ──
+async function scanHaDevices(){
+  var box=document.getElementById('ha-scan-box');
+  var btn=document.getElementById('ha-scan-btn');
+  box.style.display='block';
+  box.innerHTML='<div class="hint">正在扫描 HA 设备…</div>';
+  btn.disabled=true;btn.textContent='⏳ 扫描中…';
+  try{
+    var r=await fetch('/api/ha/scan');
+    var data=await r.json().catch(function(){return {};});
+    if(!r.ok){
+      box.innerHTML='';
+      var e=document.createElement('div');e.className='hint';e.style.color='var(--danger)';
+      e.textContent='❌ '+(data.detail||('扫描失败 HTTP '+r.status));box.appendChild(e);return;
+    }
+    renderHaScan(data);
+  }catch(e){
+    box.innerHTML='';
+    var n=document.createElement('div');n.className='hint';n.style.color='var(--danger)';
+    n.textContent='❌ 网络错误：'+e.message;box.appendChild(n);
+  }finally{
+    btn.disabled=false;btn.textContent='🔍 扫描 HA 设备';
+  }
+}
+
+function renderHaScan(data){
+  var box=document.getElementById('ha-scan-box');
+  box.innerHTML='';
+  var devices=data.devices||[];
+  if(!devices.length){
+    var empty=document.createElement('div');empty.className='hint';
+    empty.textContent='没有扫描到可控设备，请确认 HA 已启动、地址和令牌正确。';
+    box.appendChild(empty);return;
+  }
+  var known=data.known||{};        // 别名 -> entity_id
+  var aliasOf={};                  // entity_id -> 已用别名
+  for(var a in known){aliasOf[known[a]]=a;}
+  var mapped={};(data.mapped||[]).forEach(function(x){mapped[x]=true;});
+  var nameCount={};devices.forEach(function(d){nameCount[d.name||d.id]=(nameCount[d.name||d.id]||0)+1;});
+
+  var head=document.createElement('div');head.className='hint';
+  head.textContent='共 '+devices.length+' 个可控设备，已勾选的是还没加映射的：';
+  box.appendChild(head);
+
+  var list=document.createElement('div');list.id='ha-scan-list';
+  list.style.maxHeight='260px';list.style.overflowY='auto';list.style.marginTop='.4rem';
+  devices.forEach(function(d,idx){
+    var entity=d.id||('dev'+idx);
+    var row=document.createElement('label');
+    row.className='hw-device-row';row.style.cursor='pointer';
+    var cb=document.createElement('input');cb.type='checkbox';cb.className='ha-scan-cb';
+    cb.dataset.entity=entity;
+    cb.dataset.name=aliasOf[entity]||d.name||entity;
+    cb.checked=!mapped[entity];
+    var info=document.createElement('div');info.style.flex='1';info.style.minWidth='0';
+    var t=document.createElement('div');t.style.fontSize='.9rem';
+    t.textContent=(d.name||entity)+(nameCount[d.name||entity]>1?'（重名，建议改别名）':'');
+    var sub=document.createElement('div');sub.className='hint';sub.style.margin='0';
+    sub.textContent=entity+' · '+(d.state||'unknown')+(aliasOf[entity]?' · 已映射为“'+aliasOf[entity]+'”':'');
+    info.appendChild(t);info.appendChild(sub);
+    row.appendChild(cb);row.appendChild(info);
+    list.appendChild(row);
+  });
+  box.appendChild(list);
+
+  var bar=document.createElement('div');
+  bar.style.cssText='display:flex;gap:.6rem;flex-wrap:wrap;margin-top:.6rem';
+  var ok=document.createElement('button');ok.className='btn btn-sm';ok.textContent='加入选中设备';
+  ok.onclick=addScannedDevices;
+  var all=document.createElement('button');all.className='btn btn-outline btn-sm';all.textContent='全选/全不选';
+  all.onclick=function(){document.querySelectorAll('#ha-scan-list .ha-scan-cb').forEach(function(c){c.checked=!c.checked;});};
+  var close=document.createElement('button');close.className='btn btn-outline btn-sm';close.textContent='关闭';
+  close.onclick=hideHaScan;
+  bar.appendChild(ok);bar.appendChild(all);bar.appendChild(close);
+  box.appendChild(bar);
+}
+
+function hideHaScan(){
+  var box=document.getElementById('ha-scan-box');
+  if(!box)return;
+  box.style.display='none';box.innerHTML='';
+}
+
+function addScannedDevices(){
+  var existing={},existingNames={};
+  document.querySelectorAll('#ha-devices .hw-device-row').forEach(function(row){
+    var n=(row.children[0].value||'').trim();
+    var e=(row.children[1].value||'').trim();
+    if(e)existing[e]=true;
+    if(n)existingNames[n]=true;
+  });
+  var cbs=document.querySelectorAll('#ha-scan-list .ha-scan-cb');
+  var nameCount={};
+  cbs.forEach(function(cb){if(cb.checked)nameCount[cb.dataset.name]=(nameCount[cb.dataset.name]||0)+1;});
+  var added=0,skipped=0;
+  cbs.forEach(function(cb){
+    if(!cb.checked)return;
+    var entity=cb.dataset.entity;
+    if(existing[entity]){skipped++;return;}
+    var name=cb.dataset.name||entity;
+    // 同批重名或与现有设备名冲突：用 entity_id 的对象名区分，避免保存时互相覆盖
+    if((nameCount[name]||0)>1 || existingNames[name]){
+      name=name+' ('+(entity.split('.')[1]||entity)+')';
+    }
+    addDeviceRow(name,entity);
+    existing[entity]=true;existingNames[name]=true;added++;
+  });
+  var msg=document.getElementById('hardware-msg');
+  if(msg){
+    msg.textContent=added
+      ? ('✅ 已添加 '+added+' 个设备'+(skipped?('，跳过 '+skipped+' 个已存在的'):'')+'，记得点“保存硬件配置”')
+      : ('没有新增设备'+(skipped?('，'+skipped+' 个已存在'):''));
+    msg.style.color=added?'var(--ok)':'var(--danger)';
+    setTimeout(function(){msg.textContent='';},4000);
+  }
+  if(added)hideHaScan();
 }
 
 // ── 清除记忆（三步确认） ────────────────────────────

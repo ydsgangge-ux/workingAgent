@@ -45,6 +45,15 @@ _RESPONSE_RETRY_MAX  = 2     # 回应为空值时自动重新生成的最大次�
 MEMORY_SUMMARY_K    = 10    # 大纲检索数量
 MEMORY_OUTLINE_K    = 6     # 细纲检索数量
 MEMORY_DETAIL_K     = 3     # 细节检索数量
+MEMORY_LIGHT_K      = 3     # 感知判“无需深度检索”时的轻量回忆条数
+
+# 纯招呼/确认类输入：不做轻量回忆，也不写入记忆（避免灌水）
+_GREETING_RE = re.compile(
+    r"^(你好|您好|hi|hello|在吗|在不在|早安|早上好|晚安|谢谢|多谢|"
+    r"好的|好吧|行|可以|嗯+|哦+|哈+|在|喂+)"
+    r"[呀啊哦呢吧嘛。，,.！!？?~～\s]*$",
+    re.IGNORECASE,
+)
 
 
 # ── 共享系统提示：所有模型调用逐字相同的前缀，用于命中上下文缓存 ──
@@ -101,8 +110,8 @@ REASONING_RULES = """请进行内在推理，以 JSON 格式输出：
   "need_tools": true或false（是否需要调用工具）,
   "tool_task": "如果need_tools=true，必填。像领导给下属布置工作一样，把要交付什么写清楚：目标 + 产出物(文件/结果) + 要求/约束 + 完成后交付给用户。禁止只写模糊意图。",
   "storage_decision": {
-    "should_store": true或false,
-    "importance": 0.0到1.0,
+    "should_store": true或false（是否写入长期记忆，默认从宽，见下方记忆规则）,
+    "importance": 0.0到1.0（0.3-0.4=闲聊里的零碎信息；0.5-0.6=明确偏好/计划/重要事件；0.8+=重大事件或强情绪）,
     "modality": "记忆模态(visual/auditory/emotional/semantic/procedural/autobio)",
     "what_to_remember": "需要记住的核心内容（一段话，必须用当前真实日期作为时间锚点，如'今天''昨天''本周'，绝对禁止编造不存在的日期），包含人物、事件、感受",
     "reason": "为什么要/不要记住这个"
@@ -113,7 +122,17 @@ REASONING_RULES = """请进行内在推理，以 JSON 格式输出：
   "timed_task_info": 如果用户要求在特定时间提醒或执行某事（如"3点提醒我开会"、"半小时后叫我休息"、"每天早上8点说早安"），填写：{"content": "任务描述", "trigger_time": "触发时间", "action": "speak或tool", "message": "要说的话", "repeat": "重复模式或null"}。如果对话中没有定时执行需求，填写null。
 }
 
+【你当前真实可用的能力】（由系统提供，随时可以真实调用，不要凭感觉否认）
+- 智能家居（HomeAssistant）：开关灯/开关/窗帘/空调、调亮度色温、查设备状态、场景模式；设备可以直接用中文名（如“客厅灯”）
+- 文件与文档：读写/搜索文件、生成 Word/Excel/PPT/PDF、读取 Office、分析图片/视频/音频、语音识别与合成、生成图片/视频
+- 联网：网页搜索、抓取网页、读文章、新闻、股票行情
+- 电脑操作：运行命令与 Python 脚本、截图、鼠标键盘、打开应用、浏览器操作
+- 其他：定时任务与提醒、日程、记忆检索、设备扫描
+
 重要规则：
+- 能力以【你当前真实可用的能力】为准：不要在这段推理里下“我没有工具/我没有这个能力/我做不到”的结论。是否真的做不到，由下一步真实调用工具的结果决定；不确定就 need_tools=true 去试。
+- 记忆判定默认从宽：只要这一轮出现了用户的个人信息、偏好、观点、经历、计划、情绪或关系变化，哪怕语气是闲聊，should_store 也要设为 true。只有纯打招呼、纯致谢/确认、重复上一句、或纯工具指令（不含任何个人信息）才设 false。拿不准时选 true。
+- what_to_remember 必须写成能独立检索的事实句：谁、什么时候、说了/做了什么、偏好或感受是什么；禁止写“聊了几句”“继续测试”这种没有信息量的空话。
 - 当用户提到未来要做的计划时，schedule_info 必须填写，need_tools 设为 true，tool_task 中要求调用 add_schedule 工具。
 - 当你自己提议未来一起做什么并得到用户同意时，也要用 add_schedule 记录，source 设为 "system"。
 - 当用户要求定时提醒或定时执行时，timed_task_info 必须填写，need_tools 设为 true，tool_task 中要求调用 create_timed_task 工具。
@@ -131,7 +150,11 @@ REASONING_RULES = """请进行内在推理，以 JSON 格式输出：
 
 RESPONSE_RULES = """现在以符合你人格的方式，自然地回应用户。
 不要输出JSON，直接说话。回应要真实、有个性，体现你的人格特征。
-如果记忆中有相关内容，自然地融入回应中（不要生硬地说“根据我的记忆”）。"""
+如果记忆中有相关内容，自然地融入回应中（不要生硬地说“根据我的记忆”）。
+如果下面给出了“工具执行结果”，那件事是你亲手做的（不是用户做的，也不是什么“助手”做的）：
+- 用第一人称如实说明结果，例如“我已经帮你把灯关了”“我查过了，现在是这样”。
+- 严禁说“你的助手刚帮你完成了”“你刚才自己弄好了”“你可以自己再操作一下”。
+- 工具结果和你之前的想法冲突时，一律以工具结果为准，不要否认、不要说没做过。"""
 
 # 渠道能力提示：只在对应渠道注入，告诉模型它能用的表达方式
 QQ_FACE_HINT = """【当前聊天渠道】QQ
@@ -717,6 +740,7 @@ class ConsciousnessAgent:
                 self._log("记忆", f"检测到历史回溯关键词，强制检索记忆")
                 perception["needs_deep_memory"] = True
 
+        memory_mode = "跳过" if is_guest else "未检索"
         if not is_guest and perception.get("needs_deep_memory", True):
             search_results = self.memory.hierarchical_search(
                 user_input,
@@ -726,6 +750,19 @@ class ConsciousnessAgent:
                 user_id=uid_set,
             )
             memory_context = self.memory.format_for_prompt(search_results)
+            memory_mode = "完整"
+        elif not is_guest and self._worth_light_recall(user_input):
+            # 感知判“无需深度检索”时，仍做一次只查大纲的轻量回忆：
+            # 否则简单对话永远检索到 0 条，存进去的记忆也永远不会被想起。
+            _light = self.memory.store.search_by_level(
+                user_input, MemoryLevel.SUMMARY,
+                top_k=MEMORY_LIGHT_K, user_id=uid_set,
+            )
+            if _light:
+                search_results = {"summary": _light, "outline": [], "detail": [],
+                                  "directed_expand": [], "ripples": []}
+                memory_context = self.memory.format_for_prompt(search_results)
+            memory_mode = "轻量"
 
         # 附件内容注入（图片识别结果 / 文件内容）
         if file_context:
@@ -781,7 +818,7 @@ class ConsciousnessAgent:
 
         self._log(
             "记忆",
-            f"检索到 {total} 条（大纲{len(search_results.get('summary',[]))}+"
+            f"{memory_mode}检索 {total} 条（大纲{len(search_results.get('summary',[]))}+"
             f"细纲{len(search_results.get('outline',[]))}+"
             f"细节{len(search_results.get('detail',[]))}+"
             f"涟漪{len(search_results.get('ripples',[]))}）"
@@ -805,7 +842,7 @@ class ConsciousnessAgent:
         think_tag = "⏱️思考模式" if did_think else "⚡快速模式"
         self._log("推理", f"{think_tag} | {reasoning.get('inner_reasoning', '')}")
 
-        storage_decision = reasoning.get("storage_decision", {})
+        storage_decision = reasoning.get("storage_decision") or {}
         # 用户点名具体工具 → 强制 A 层开启工具并命令 B 层必须用该工具
         forced_tool = self._detect_named_tool(user_input)
         if forced_tool:
@@ -924,8 +961,9 @@ class ConsciousnessAgent:
 
             if not exec_result.get("success"):
                 tool_result_section = (
-                    f"\n⚠️ 你的助手刚帮你执行了一个操作，但遇到了问题。"
-                    f"你必须如实告诉用户发生了什么，不要假装没有尝试过。\n"
+                    f"\n⚠️ 你亲手执行了这个操作，但没有成功。"
+                    f"你必须用第一人称如实告诉用户发生了什么，不要假装没有尝试过，"
+                    f"也不要把责任推给“助手”或让用户自己去做。\n"
                     f"问题详情：{exec_result.get('result', '未知错误')[:1500]}\n"
                     f"已完成步骤：{len(tool_steps)} 步\n"
                 )
@@ -936,8 +974,8 @@ class ConsciousnessAgent:
                 self._log("工具结果", f"未完全成功，{len(tool_steps)} 步")
             elif res_txt:
                 tool_result_section = (
-                    f"\n⚠️ 你的助手刚帮你完成了以下操作，结果如下。"
-                    f"你必须基于这个真实结果回应用户，用你自己的话说出来，不要忽略或否认。\n"
+                    f"\n⚠️ 这是你自己刚亲手完成的操作，结果如下（不是用户做的，也不是别的助手做的）。"
+                    f"你必须用第一人称基于这个真实结果回应用户，不要忽略、否认或把功劳推给别人。\n"
                     f"执行结果：\n{res_txt[:1500]}\n"
                 )
                 self._log("工具结果", res_txt[:200])
@@ -1225,7 +1263,50 @@ class ConsciousnessAgent:
                 f" | {storage_decision.get('reason','')}"
             )
         else:
-            self._log("存储", f"不存储 | {storage_decision.get('reason','不重要')}")
+            # 模型判“不存”，但分数仍 ≥0.2：至少保底一条大纲，避免整轮记忆无痕。
+            # 分数 <0.2 视为不值得记（通常是寒暄/确认/极短输入）。
+            try:
+                _imp = float(storage_decision.get("importance", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                _imp = 0.0
+            if _imp >= 0.2:
+                content_to_store = (
+                    storage_decision.get("what_to_remember")
+                    or f"{current_user_name}：{user_input[:200]}"
+                )
+                try:
+                    modality = MemoryModality(storage_decision.get("modality", "semantic"))
+                except ValueError:
+                    modality = MemoryModality.SEMANTIC
+                proactive_prefix = getattr(self, '_proactive_context', None) or ""
+                if proactive_prefix:
+                    self._proactive_context = None
+                raw_conversation = (
+                    f"【背景】{self.personality.name}此前主动说过：{proactive_prefix}\n\n"
+                    f"{current_user_name}：{user_input}\n\n"
+                    f"{self.personality.name}：{response}"
+                ) if proactive_prefix else (
+                    f"{current_user_name}：{user_input}\n\n"
+                    f"{self.personality.name}：{response}"
+                )
+                stored_ids = self.memory.store_with_hierarchy(
+                    content=content_to_store,
+                    raw_content=raw_conversation,
+                    modality=modality,
+                    emotion=emotion,
+                    importance=_imp,
+                    tags=perception.get("topic_tags", []),
+                    source="conversation",
+                    user_id=current_uid,
+                    user_name=current_user_name,
+                )
+                self._log(
+                    "存储",
+                    f"{len(stored_ids)} 层（大纲保底） | 重要性={_imp:.1f}"
+                    f" | 模型判不存但≥0.2"
+                )
+            else:
+                self._log("存储", f"不存储 | {storage_decision.get('reason','不重要')}")
 
         # ⑦ 后台更新用户画像（不阻塞主流程）
         if self.profile and not is_guest:
@@ -1586,6 +1667,34 @@ class ConsciousnessAgent:
             return True
         return complexity != "simple"
 
+    @staticmethod
+    def _worth_light_recall(user_input: str) -> bool:
+        """简单对话也值得做一次轻量回忆；只有纯招呼/极短输入跳过。"""
+        text = re.sub(r"\s+", " ", str(user_input or "")).strip()
+        if len(text) < 6:
+            return False
+        return not _GREETING_RE.match(text)
+
+    @staticmethod
+    def _fallback_storage_decision(user_input: str,
+                                   user_name: str = "用户") -> Dict:
+        """推理 JSON 不可用时的记忆兜底。
+
+        以前解析失败就默认“不存储”，模型偶尔直接回一段话而非 JSON 时，
+        这一轮就悄悄丢掉。这里改为保守记录：只跳过寒暄/极短输入，其余
+        按原始对话写 0.45 分（仅大纲+细纲），避免记忆静默丢失。
+        """
+        text = re.sub(r"\s+", " ", str(user_input or "")).strip()
+        if len(text) < 6 or _GREETING_RE.match(text):
+            return {"should_store": False, "reason": "解析失败且内容过短/寒暄"}
+        return {
+            "should_store": True,
+            "importance": 0.45,
+            "modality": "semantic",
+            "what_to_remember": f"{user_name}说：{text[:200]}",
+            "reason": "推理结果无法解析，按原始对话保守记录",
+        }
+
     def _reason(self, user_input, emotion, memory_context, task_type,
                 profile_context: str = "", current_uid: str = "default",
                 history_uid: str = "", uid_scope=None,
@@ -1681,8 +1790,12 @@ class ConsciousnessAgent:
             "tool_task":        "",
             "storage_decision": {"should_store": False, "reason": "解析失败"}
         })
-        if parsed.get("storage_decision", {}).get("reason") == "解析失败":
-            # 解析仍是兜底时，打出原始片段便于定位（不阻断流程）
+        sd = parsed.get("storage_decision")
+        if (not isinstance(sd, dict) or "should_store" not in sd
+                or sd.get("reason") == "解析失败"):
+            # 模型直接回了一段话、或漏掉 storage_decision 时，不能默认丢弃记忆
+            parsed["storage_decision"] = self._fallback_storage_decision(
+                user_input, current_user_name)
             print("[A层·推理JSON解析失败] raw_片段:", raw[:300].replace("\n", " "))
         return parsed
 
@@ -1758,12 +1871,21 @@ class ConsciousnessAgent:
         prompt += f"{memory_context}\n\n"
         if news_section:
             prompt += f"{news_section}\n"
+        # 工具已真实执行时，执行前的推理可能包含“我没能力/没工具/做不到”的过时判断，
+        # 原样带入会污染最终回复，这里改用明确结论；无工具时仍保留推理帮助把握语气。
+        if tool_result_section.strip():
+            reasoning_line = (
+                "这件事你已经亲手处理过了，真实结果见下方。"
+                "以实际结果为准，不要说自己没有能力、没有工具或没有尝试。\n"
+            )
+        else:
+            reasoning_line = f"你的内在推理：{inner_reasoning}\n"
         prompt += (
             f"当前时间：{datetime.now().strftime('%Y年%m月%d日 %H:%M')}"
             "（此刻真实时间，据此描述当下场景；视觉记忆、最近记忆、对话历史里的时间都是过去，"
             "不能当作现在，也不能据此推断今天是周几或现在几点）\n"
             f"{current_user_name}说：\"{user_input}\"\n\n"
-            f"你的内在推理：{inner_reasoning}\n"
+            f"{reasoning_line}"
             f"{tool_result_section}"
             f"回应意图：{response_intent}\n"
             f"语气风格：{response_tone}"
