@@ -992,6 +992,26 @@ async def list_skills(
         return {"ok": False, "error": str(e), "items": [], "total": 0}
 
 
+@app.delete("/api/skills/{skill_id}")
+async def delete_skill(skill_id: str, current: dict = Depends(_require_admin)):
+    """手动删除技能库中的一条技能（管理员权限）"""
+    from engine.db_guard import guarded_connect
+    db_path = _get_data_root() / "memory.db"
+    sid = (skill_id or "").strip()
+    if not sid:
+        return {"ok": False, "error": "缺少技能 id"}
+    try:
+        with guarded_connect(str(db_path)) as conn:
+            cur = conn.execute("DELETE FROM skills WHERE id=?", (sid,))
+            conn.commit()
+            deleted = cur.rowcount
+        if not deleted:
+            return {"ok": False, "error": "技能不存在或已删除"}
+        return {"ok": True, "deleted": deleted, "id": sid}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 @app.get("/api/phone_status")
 async def phone_status(current: dict = Depends(_get_current_user)):
     """查询手机 WebSocket 连接状态"""
@@ -2564,6 +2584,7 @@ async function skillLoad(emptyHint){
             '<span style="font-weight:600;flex:1">'+_esc(it.title)+'</span>'+
             '<span class="mem-chip">使用 '+it.usage_count+' 次</span>'+
             '<span style="font-size:.72rem;color:var(--muted)">'+_fmtTime(it.last_used_at)+'</span>'+
+            '<button class="btn btn-sm btn-danger" style="padding:.3rem .6rem;font-size:.72rem" data-sid="'+_esc(it.id)+'" onclick="event.stopPropagation();skillDelete(this)">🗑 删除</button>'+
           '</div>'+
           '<div class="mem-content" style="margin-top:.5rem;color:var(--soft);font-size:.82rem">'+
             '<div style="margin-bottom:.3rem"><span style="color:var(--muted)">工具序列：</span>'+toolChips+'</div>'+
@@ -2574,6 +2595,28 @@ async function skillLoad(emptyHint){
     list.innerHTML=html;
   }catch(e){
     list.innerHTML='<div class="mem-empty">❌ 网络错误: '+_esc(e.message)+'</div>';
+  }
+}
+
+async function skillDelete(btn){
+  var sid=btn&&btn.getAttribute('data-sid');
+  if(!sid)return;
+  if(!confirm('确定删除这条技能吗？\n删除后无法恢复，之后遇到同类任务不会再参考它。'))return;
+  var oldText=btn.textContent;
+  btn.disabled=true;btn.textContent='删除中…';
+  try{
+    var r=await fetch('/api/skills/'+encodeURIComponent(sid),{method:'DELETE'});
+    if(r.status===401){doLogout();return;}
+    var d=await r.json();
+    if(!d.ok){
+      alert('删除失败: '+(d.error||'未知错误'));
+      btn.disabled=false;btn.textContent=oldText;
+      return;
+    }
+    await skillLoad();
+  }catch(e){
+    alert('删除失败: '+e.message);
+    btn.disabled=false;btn.textContent=oldText;
   }
 }
 

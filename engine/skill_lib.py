@@ -195,6 +195,18 @@ class SkillStore:
         except Exception:
             pass
 
+    def delete(self, skill_id: str) -> bool:
+        """按 id 手动删除一条技能；返回是否删除成功。"""
+        if not skill_id:
+            return False
+        try:
+            with guarded_connect(self.db_path) as conn:
+                cur = conn.execute("DELETE FROM skills WHERE id=?", (skill_id,))
+                conn.commit()
+                return cur.rowcount > 0
+        except Exception:
+            return False
+
     def count(self) -> int:
         try:
             with guarded_connect(self.db_path) as conn:

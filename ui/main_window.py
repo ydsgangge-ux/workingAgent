@@ -20,7 +20,8 @@ from PyQt6.QtWidgets import (
     QComboBox, QScrollArea, QFrame, QStatusBar,
     QSizePolicy, QApplication, QFileDialog,
     QGridLayout, QSpacerItem, QMessageBox,
-    QTextBrowser, QProgressBar, QSpinBox, QAbstractSlider
+    QTextBrowser, QProgressBar, QSpinBox, QAbstractSlider,
+    QAbstractItemView
 )
 
 from desktop.config import APP_NAME, load_config, save_config, get_qss
@@ -1519,6 +1520,236 @@ class MemoryPage(QWidget):
             dlg.show()
             self._detail_dlg = dlg  # keep ref
         self._list.itemDoubleClicked.connect(_show_full)
+
+
+class SkillPage(QWidget):
+    """技能库页：查看并手动删除已沉淀的可复用技能（仅作参考提示）"""
+
+    def __init__(self, db_file: str, parent=None):
+        super().__init__(parent)
+        self.db_file = db_file
+        self._items = {}
+        self._setup_ui()
+        self.load()
+
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        # 顶部栏
+        header = QWidget()
+        header.setFixedHeight(48)
+        header.setStyleSheet("background:#161b22;border-bottom:1px solid #30363d;")
+        h_lay = QHBoxLayout(header)
+        h_lay.setContentsMargins(16, 0, 16, 0)
+        h_lay.addWidget(_make_label("💼  技能库", "color:#e6edf3;font-size:15px;font-weight:700;"))
+        h_lay.addStretch()
+        self._status_lbl = QLabel("仅作参考提示，可手动删除不需要的技能")
+        self._status_lbl.setStyleSheet("color:#8b949e;font-size:12px;")
+        h_lay.addWidget(self._status_lbl)
+        layout.addWidget(header)
+
+        body = QWidget()
+        body.setStyleSheet("background:#0d1117;")
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(16, 16, 16, 16)
+        bl.setSpacing(10)
+
+        # 搜索 / 操作栏
+        bar = QHBoxLayout()
+        self._search = QLineEdit()
+        self._search.setPlaceholderText("搜索技能标题 / 工具…")
+        self._search.setStyleSheet(
+            "QLineEdit{background:#161b22;border:1px solid #30363d;border-radius:6px;"
+            "color:#e6edf3;font-size:12px;padding:6px 10px;}"
+            "QLineEdit:focus{border-color:#58a6ff;}"
+        )
+        self._search.returnPressed.connect(self.load)
+        btn_search = QPushButton("搜索")
+        btn_search.clicked.connect(self.load)
+        btn_refresh = QPushButton("刷新")
+        btn_refresh.clicked.connect(self.load)
+        for b in (btn_search, btn_refresh):
+            b.setFixedHeight(30)
+            b.setStyleSheet(
+                "QPushButton{background:#21262d;border:1px solid #30363d;"
+                "border-radius:6px;color:#c9d1d9;font-size:12px;padding:0 12px;}"
+                "QPushButton:hover{border-color:#58a6ff;color:#58a6ff;}"
+            )
+        self._btn_delete = QPushButton("🗑  删除选中")
+        self._btn_delete.setFixedHeight(30)
+        self._btn_delete.setEnabled(False)
+        self._btn_delete.setStyleSheet(
+            "QPushButton{background:rgba(248,81,73,.1);border:1px solid #f85149;"
+            "border-radius:6px;color:#f85149;font-size:12px;padding:0 12px;}"
+            "QPushButton:hover{background:rgba(248,81,73,.25);}"
+            "QPushButton:disabled{opacity:0.35;border-color:#30363d;color:#484f58;}"
+        )
+        self._btn_delete.clicked.connect(self._delete_selected)
+        bar.addWidget(self._search)
+        bar.addWidget(btn_search)
+        bar.addWidget(btn_refresh)
+        bar.addStretch()
+        bar.addWidget(self._btn_delete)
+        bl.addLayout(bar)
+
+        self._stats_lbl = QLabel("")
+        self._stats_lbl.setStyleSheet("color:#8b949e;font-size:11px;")
+        bl.addWidget(self._stats_lbl)
+
+        self._list = QListWidget()
+        self._list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self._list.setSpacing(4)
+        self._list.setStyleSheet(
+            "QListWidget{background:#161b22;border:1px solid #30363d;"
+            "border-radius:8px;}"
+            "QListWidget::item{padding:10px;border-radius:6px;"
+            "border-bottom:1px solid #21262d;color:#c9d1d9;font-size:12px;}"
+            "QListWidget::item:selected{background:#1f3a5c;}"
+        )
+        self._list.itemSelectionChanged.connect(self._on_selection_changed)
+        self._list.itemDoubleClicked.connect(self._show_detail)
+        bl.addWidget(self._list)
+        layout.addWidget(body)
+
+    def load(self):
+        from engine.db_guard import guarded_connect
+        q = (self._search.text() or "").strip()
+        try:
+            with guarded_connect(self.db_file) as conn:
+                if q:
+                    kw = f"%{q}%"
+                    rows = conn.execute(
+                        "SELECT id,title,tool_sequence,step_titles,usage_count,"
+                        "created_at,last_used_at FROM skills "
+                        "WHERE title LIKE ? OR tool_sequence LIKE ? OR step_titles LIKE ? "
+                        "ORDER BY usage_count DESC, last_used_at DESC",
+                        (kw, kw, kw),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT id,title,tool_sequence,step_titles,usage_count,"
+                        "created_at,last_used_at FROM skills "
+                        "ORDER BY usage_count DESC, last_used_at DESC"
+                    ).fetchall()
+        except Exception as e:
+            self._items = {}
+            self._list.clear()
+            self._btn_delete.setEnabled(False)
+            if "no such table" in str(e).lower():
+                self._stats_lbl.setText("技能库暂无数据（尚未沉淀技能）")
+            else:
+                self._stats_lbl.setText(f"加载失败: {e}")
+            return
+
+        def _json_list(v):
+            try:
+                return json.loads(v) if v else []
+            except Exception:
+                return []
+
+        self._items = {}
+        self._list.clear()
+        for r in rows:
+            sid, title, tool_seq, step_titles, usage, created, last_used = r
+            tools = _json_list(tool_seq)
+            steps = _json_list(step_titles)
+            self._items[sid] = {
+                "id": sid,
+                "title": title or "",
+                "tools": tools,
+                "steps": steps,
+                "usage_count": usage or 0,
+                "created_at": created or "",
+                "last_used_at": last_used or "",
+            }
+            short_title = (title or "(无标题)").replace("\n", " ")
+            if len(short_title) > 90:
+                short_title = short_title[:90] + "…"
+            tools_line = " → ".join(str(t) for t in tools) if tools else "—"
+            if len(tools_line) > 120:
+                tools_line = tools_line[:120] + "…"
+            last_txt = (last_used or "")[:16].replace("T", " ")
+            item = QListWidgetItem(
+                f"{short_title}\n🛠 {tools_line}    · 记录 {usage or 0} 次 · 最近 {last_txt}"
+            )
+            item.setData(Qt.ItemDataRole.UserRole, sid)
+            item.setToolTip(
+                f"标题：{title}\n"
+                f"工具序列：{' → '.join(str(t) for t in tools) or '—'}\n"
+                f"步骤：{' → '.join(str(t) for t in steps) or '—'}\n"
+                f"记录次数：{usage or 0}\n"
+                f"创建：{(created or '')[:19]}    最近：{(last_used or '')[:19]}"
+            )
+            self._list.addItem(item)
+
+        self._stats_lbl.setText(
+            f"共 {len(rows)} 个技能  ·  可按住 Ctrl / Shift 多选后删除  ·  双击查看完整内容"
+            + ("（搜索筛选）" if q else "")
+        )
+        self._on_selection_changed()
+
+    def _on_selection_changed(self):
+        n = len(self._list.selectedItems())
+        self._btn_delete.setEnabled(n > 0)
+        self._btn_delete.setText(f"🗑  删除选中（{n}）" if n else "🗑  删除选中")
+
+    def _delete_selected(self):
+        selected = self._list.selectedItems()
+        ids = [it.data(Qt.ItemDataRole.UserRole) for it in selected]
+        ids = [sid for sid in ids if sid]
+        if not ids:
+            return
+        sample = ""
+        for it in selected[:3]:
+            sid = it.data(Qt.ItemDataRole.UserRole)
+            t = (self._items.get(sid, {}).get("title") or "").replace("\n", " ")
+            sample += f"\n· {t[:50]}"
+        if len(ids) > 3:
+            sample += f"\n· 等共 {len(ids)} 条"
+        reply = QMessageBox.question(
+            self, "删除技能",
+            f"确定删除选中的 {len(ids)} 条技能吗？\n{sample}\n\n"
+            f"删除后无法恢复，之后遇到同类任务不会再参考它们。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            from engine.skill_lib import SkillStore
+            store = SkillStore(self.db_file)
+            deleted = sum(1 for sid in ids if store.delete(sid))
+        except Exception as e:
+            QMessageBox.warning(self, "删除技能", f"删除失败: {e}")
+            return
+        self.load()
+        self._stats_lbl.setText(self._stats_lbl.text() + f"  ·  已删除 {deleted} 条")
+
+    def _show_detail(self, item):
+        sid = item.data(Qt.ItemDataRole.UserRole)
+        it = self._items.get(sid)
+        if not it:
+            return
+        dlg = QTextBrowser()
+        dlg.setWindowTitle("技能详情")
+        dlg.setWindowFlag(Qt.WindowType.Window)
+        dlg.setPlainText(
+            f"标题：{it['title']}\n\n"
+            f"工具序列：{' → '.join(it['tools']) or '—'}\n\n"
+            f"步骤：{' → '.join(it['steps']) or '—'}\n\n"
+            f"记录次数：{it['usage_count']}\n"
+            f"创建时间：{it['created_at']}\n"
+            f"最近使用：{it['last_used_at']}"
+        )
+        dlg.setMinimumSize(520, 320)
+        dlg.setStyleSheet(
+            "QTextBrowser{background:#161b22;color:#e6edf3;"
+            "font-size:13px;padding:16px;border:none;}"
+        )
+        dlg.show()
+        self._detail_dlg = dlg  # keep ref
 
 
 # ── 设置页 ────────────────────────────────────────
@@ -6479,13 +6710,18 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(self.learner_page, "🎓")
         self._tabs.setTabToolTip(8, "主动学习")
 
+        # 技能库页
+        self.skill_page = SkillPage(db_file=self.db_file)
+        self._tabs.addTab(self.skill_page, "💼")
+        self._tabs.setTabToolTip(9, "技能库")
+
         # 设置页
         self.settings_page = SettingsPage(
             db_file=self.db_file,
             auth_ref=lambda: getattr(self, '_auth', None))
         self.settings_page.settings_changed.connect(self._on_settings_changed)
         self._tabs.addTab(self.settings_page, "⚙️")
-        self._tabs.setTabToolTip(9, "设置")
+        self._tabs.setTabToolTip(10, "设置")
 
         main_layout.addWidget(self._tabs)
 
@@ -7635,6 +7871,8 @@ class MainWindow(QMainWindow):
             self.graph_page.load()
         elif idx == 8: # 主动学习
             self.learner_page._load_cognitions()
+        elif idx == 9: # 技能库
+            self.skill_page.load()
 
     def _on_learn_requested(self, topics: list):
         """主动学习按钮触发，在后台线程执行"""
