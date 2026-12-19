@@ -490,7 +490,8 @@ class QQOfficialBot:
             size = 0
         if size > MEDIA_MAX:
             await self._send_text(route, target, msg_id,
-                                  f"「{display or src.name}」超过 20MB，已跳过发送。")
+                                  f"「{display or src.name}」超过 20MB，已跳过发送。"
+                                  f"可改用网页端下载，或让我分卷打包后再发。")
             return
         file_info = await self._upload(route, target, src)
         if not file_info:

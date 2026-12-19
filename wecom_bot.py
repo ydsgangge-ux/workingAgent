@@ -523,7 +523,8 @@ class WecomBot:
             return
         if len(data) > MEDIA_MAX_BYTES:
             await self._quick_reply(
-                frame, f"产物「{display or src.name}」超过 20MB，已跳过发送。")
+                frame, f"产物「{display or src.name}」超过 20MB，已跳过发送。"
+                       f"可改用网页端下载，或让我分卷打包后再发。")
             return
 
         try:

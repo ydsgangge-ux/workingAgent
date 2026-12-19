@@ -10,6 +10,7 @@
 import json
 import re
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Optional, Literal, Callable
@@ -38,6 +39,66 @@ _PROMPT_MAP = {
 
 _CHANGE_THRESHOLD = 15.0
 _SPACE_INTERVAL = 3600
+_MIN_STORE_CONFIDENCE = 0.6
+_PERSON_MIN_STORE_CONFIDENCE = 0.4
+
+# 陌生人聚类：避免不同陌生人全部写成 unknown_1 互相覆盖
+_UNKNOWN_FACES_FILE = Path(__file__).parent.parent / "data" / "unknown_faces.json"
+_UNKNOWN_FACES_LOCK = threading.Lock()
+_MAX_UNKNOWN_FACES = 50
+
+
+def _load_unknown_faces() -> list:
+    try:
+        if _UNKNOWN_FACES_FILE.exists():
+            data = json.loads(_UNKNOWN_FACES_FILE.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+    except Exception:
+        pass
+    return []
+
+
+def _save_unknown_faces(items: list) -> None:
+    try:
+        _UNKNOWN_FACES_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _UNKNOWN_FACES_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(_UNKNOWN_FACES_FILE)
+    except Exception:
+        pass
+
+
+def _unknown_face_id(embedding) -> Optional[str]:
+    """给未注册人脸分配可持续复用的 ID；相同人脸跨帧复用同一个 ID。"""
+    if not embedding:
+        return None
+    try:
+        from engine.face_recognition_engine import compare_faces
+    except Exception:
+        return None
+    with _UNKNOWN_FACES_LOCK:
+        items = _load_unknown_faces()
+        for item in items:
+            emb = item.get("embedding") if isinstance(item, dict) else None
+            if not emb:
+                continue
+            try:
+                matched, _score = compare_faces(embedding, emb, 0.55)
+            except Exception:
+                continue
+            if matched:
+                return item.get("id")
+        nums = []
+        for item in items:
+            m = re.match(r"unknown_(\d+)$", str(item.get("id", "")))
+            if m:
+                nums.append(int(m.group(1)))
+        new_id = f"unknown_{(max(nums) + 1) if nums else 1}"
+        items.append({"id": new_id, "embedding": embedding})
+        if len(items) > _MAX_UNKNOWN_FACES:
+            items = items[-_MAX_UNKNOWN_FACES:]
+        _save_unknown_faces(items)
+        return new_id
 
 
 class VisionPipeline:
@@ -119,11 +180,18 @@ class VisionPipeline:
         # ── 注入 GPS（在低置信度提前返回之前执行）──
         self._inject_gps(result)
 
-        if result.vision_confidence < 0.6:
-            _log_event(
-                f"[低置信度 {result.vision_confidence:.2f}] {result.description}"
-            )
-            return result
+        if result.vision_confidence < _MIN_STORE_CONFIDENCE:
+            # 已检测到人脸时，即使画面/描述置信度偏低也保留人物记录，避免静默丢失
+            if result.persons and result.vision_confidence >= _PERSON_MIN_STORE_CONFIDENCE:
+                result.importance = min(result.importance, 0.45)
+                _log_event(
+                    f"[低置信度 {result.vision_confidence:.2f}] 检测到人物，降级写入: {result.description}"
+                )
+            else:
+                _log_event(
+                    f"[低置信度 {result.vision_confidence:.2f}] 跳过写入: {result.description}"
+                )
+                return result
 
         # ── 判断是否存图 ──
         self._maybe_save_image(img_bytes, result)
@@ -480,13 +548,23 @@ class VisionPipeline:
                     elif isinstance(p, str):
                         normalized_persons.append({"id": p, "name": p, "action": "在场"})
 
+                # 模型只返回了 JSON 但漏写 vision_confidence 时，不要默认 0 导致整条被丢弃
+                raw_conf = data.get("vision_confidence")
+                try:
+                    vision_conf = (float(raw_conf)
+                                   if raw_conf is not None and str(raw_conf).strip() != ""
+                                   else 0.75)
+                except (TypeError, ValueError):
+                    vision_conf = 0.75
+                vision_conf = max(0.0, min(1.0, vision_conf))
+
                 return VisualMemory(
                     description=description,
                     objects=objects if isinstance(objects, list) else [],
                     persons=normalized_persons,
                     event_summary=event_summary,
                     subjective_note=str(data.get("subjective_note", "")),
-                    vision_confidence=float(data.get("vision_confidence", 0.0) or 0.0),
+                    vision_confidence=vision_conf,
                 )
             except Exception:
                 pass
@@ -531,7 +609,9 @@ class VisionPipeline:
                 return
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
-            from engine.face_recognition_engine import detect_faces, can_identify, FaceDatabase
+            from engine.face_recognition_engine import (
+                detect_faces, can_identify, FaceDatabase, get_face_db_path,
+            )
             faces = detect_faces(rgb)
             if not faces:
                 return
@@ -539,19 +619,30 @@ class VisionPipeline:
             persons = []
             if can_identify():
                 try:
-                    from engine.face_recognition_engine import get_face_db_path
                     face_db = FaceDatabase(get_face_db_path())
-                    id_result = face_db.identify(rgb)
-                    if id_result.get("identified"):
-                        persons.append({
-                            "id": id_result["user_id"],
-                            "name": id_result.get("label", id_result["user_id"]),
-                            "action": "在场",
-                            "confidence": id_result.get("confidence", 0),
-                        })
-                except Exception:
-                    pass
+                    id_results = face_db.identify_faces(rgb, faces=faces)
+                    for idx, item in enumerate(id_results):
+                        if item.get("identified"):
+                            uid = item.get("user_id") or f"unknown_{idx+1}"
+                            persons.append({
+                                "id": uid,
+                                "name": item.get("label") or uid,
+                                "action": "在场",
+                                "confidence": item.get("confidence", 0),
+                            })
+                        else:
+                            unknown_id = _unknown_face_id(item.get("embedding")) or f"unknown_{idx+1}"
+                            num = unknown_id.rsplit("_", 1)[-1]
+                            persons.append({
+                                "id": unknown_id,
+                                "name": f"未识别人{num}",
+                                "action": "在场",
+                                "confidence": item.get("confidence", 0),
+                            })
+                except Exception as e:
+                    print(f"[VisionPipeline] 人脸识别异常: {e}")
 
+            # 识别失败或仅检测引擎：仍为每张脸保留记录，不再只写一个人
             if not persons:
                 for i, face in enumerate(faces):
                     persons.append({

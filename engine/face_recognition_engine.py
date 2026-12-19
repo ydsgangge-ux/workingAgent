@@ -310,6 +310,54 @@ class FaceDatabase:
         return {"ok": True, "user_id": user_id,
                 "confidence": best.get("confidence", 1.0), "engine": _engine_name}
 
+    def identify_faces(self, image_rgb: np.ndarray, threshold: float = 0.55,
+                       faces: Optional[List[Dict]] = None) -> List[Dict]:
+        """逐张人脸识别，返回每张脸的匹配结果（支持多人同框）。
+
+        每项字段：bbox / identified / user_id / label / confidence / best_score / embedding
+        未匹配到已注册用户时 identified=False，由调用方决定如何命名。
+        """
+        if faces is None:
+            faces = detect_faces(image_rgb)
+        if not faces:
+            return []
+        import sqlite3
+        with guarded_connect(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT user_id, label, embedding FROM face_embeddings").fetchall()
+
+        results: List[Dict] = []
+        for face in faces:
+            query_emb = face.get("embedding")
+            best = None
+            best_score = 0.0
+            if query_emb is not None and rows:
+                for user_id, label, emb_json in rows:
+                    try:
+                        cand_emb = json.loads(emb_json)
+                    except Exception:
+                        continue
+                    matched, score = compare_faces(query_emb, cand_emb, threshold)
+                    if score > best_score:
+                        best_score = score
+                    if matched and (best is None or score > best["confidence"]):
+                        best = {
+                            "user_id": user_id,
+                            "label": label,
+                            "confidence": round(score, 3),
+                        }
+            item: Dict = {
+                "bbox": face.get("bbox"),
+                "identified": best is not None,
+                "user_id": best["user_id"] if best else None,
+                "label": best["label"] if best else None,
+                "confidence": best["confidence"] if best else round(face.get("confidence", 0), 3),
+                "best_score": round(best_score, 3),
+                "embedding": query_emb,
+            }
+            results.append(item)
+        return results
+
     def identify(self, image_rgb: np.ndarray, threshold: float = 0.55) -> Dict:
         faces = detect_faces(image_rgb)
         if not faces:
@@ -320,31 +368,15 @@ class FaceDatabase:
                 "SELECT user_id, label, embedding FROM face_embeddings").fetchall()
         if not rows:
             return {"ok": True, "identified": False, "reason": "人脸库为空，请先注册"}
-        all_results = []
-        for face in faces:
-            query_emb = face.get("embedding")
-            if query_emb is None:
-                continue
-            for user_id, label, emb_json in rows:
-                matched, score = compare_faces(query_emb, json.loads(emb_json), threshold)
-                if matched:
-                    all_results.append({
-                        "user_id": user_id, "label": label,
-                        "score": score, "matched": True,
-                    })
-        if all_results:
-            best = max(all_results, key=lambda r: r["score"])
+        all_results = self.identify_faces(image_rgb, threshold, faces=faces)
+        matched = [r for r in all_results if r.get("identified")]
+        if matched:
+            best = max(matched, key=lambda r: r.get("confidence", 0))
             return {"ok": True, "identified": True,
                     "user_id": best["user_id"], "label": best["label"],
-                    "confidence": round(best["score"], 3), "engine": _engine_name}
-        best_face = max(faces, key=lambda f: f.get("confidence", 0))
-        query_emb = best_face.get("embedding")
-        if query_emb is not None:
-            best_score = 0.0
-            for user_id, label, emb_json in rows:
-                _, score = compare_faces(query_emb, json.loads(emb_json), 1.0)
-                if score > best_score:
-                    best_score = score
+                    "confidence": best["confidence"], "engine": _engine_name}
+        best_score = max((r.get("best_score", 0) for r in all_results), default=0.0)
+        if any(r.get("embedding") is not None for r in all_results):
             return {"ok": True, "identified": False,
                     "reason": "未匹配到已注册用户", "best_score": round(best_score, 3)}
         return {"ok": True, "identified": False, "reason": "当前引擎不支持身份识别"}

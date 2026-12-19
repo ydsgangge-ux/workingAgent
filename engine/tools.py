@@ -13,6 +13,8 @@ import sys
 import json
 import re
 import time
+import fnmatch
+import zipfile
 import subprocess
 import shutil
 import glob
@@ -307,6 +309,275 @@ def write_file(path: str, content: str, append: bool = False) -> Dict:
             "bytes_written": len(content.encode()),
             "tip": f"文件已保存到: {abs_path}"
         }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@register_tool(
+    name="create_zip",
+    description=(
+        "把文件或整个目录（如一个项目）打包成 zip，自动写入交付目录并随回复发送，"
+        "不需要手动拼 [download:...] 标记。默认排除 .git/__pycache__/node_modules 等缓存，"
+        "默认超过 19MB 自动分卷以避开 QQ/企业微信的 20MB 限制。"
+        "用户说“把项目/文件夹打包发我”“压缩一下发出来”时使用。"
+    ),
+    parameters={
+        "source": {"type": "string", "description": "要打包的文件或目录路径", "required": True},
+        "zip_name": {"type": "string", "description": "输出压缩包文件名（可选，自动生成 .zip）"},
+        "exclude": {
+            "type": "string",
+            "description": (
+                "排除模式，逗号分隔，如 *.log,*.tmp；留空用默认排除列表；"
+                "传 none 表示不排除任何文件"
+            ),
+        },
+        "max_part_mb": {
+            "type": "number",
+            "description": "单个分卷最大 MB，默认 19；设为 0 表示不分卷",
+        },
+    },
+    risk="medium"
+)
+def create_zip(source: str, zip_name: str = "", exclude: str = "",
+               max_part_mb: float = 19) -> Dict:
+    """一键打包文件/目录到交付目录，返回 path/paths 供 agent 自动交付。"""
+    try:
+        raw_source = str(source or "").strip()
+        if not raw_source:
+            return {"ok": False, "error": "source 不能为空"}
+
+        if tool_scope.is_guest():
+            src_str = tool_scope.resolve_tool_path(raw_source, "workspace")
+        else:
+            if raw_source in (".", "./"):
+                src_str = str(_get_app_dir())
+            else:
+                src_str = os.path.abspath(os.path.expanduser(raw_source))
+        src = Path(src_str)
+        if not src.exists():
+            return {"ok": False, "error": f"路径不存在: {src}"}
+
+        # 排除模式
+        _default_excludes = ".git,__pycache__,*.pyc,node_modules,.venv,venv,dist,build"
+        ex_raw = str(exclude or "").strip()
+        if ex_raw.lower() in ("", "default", "默认"):
+            patterns = [p.strip() for p in _default_excludes.split(",") if p.strip()]
+        elif ex_raw.lower() in ("none", "无", "不排除"):
+            patterns = []
+        else:
+            patterns = [p.strip() for p in ex_raw.split(",") if p.strip()]
+
+        def _excluded(name: str, rel_path: str = "") -> bool:
+            low_name = name.lower()
+            low_rel = rel_path.lower().replace("\\", "/")
+            for pat in patterns:
+                low_pat = pat.lower()
+                if fnmatch.fnmatch(low_name, low_pat):
+                    return True
+                if low_rel and fnmatch.fnmatch(low_rel, low_pat):
+                    return True
+                if "/" in low_pat and fnmatch.fnmatch(low_rel, low_pat):
+                    return True
+            return False
+
+        out_dir = tool_scope.delivery_dir()
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        # 如果交付目录本身位于待打包目录内，跳过它，避免把历史压缩包反复打进去
+        _out_res = out_dir.resolve()
+        _src_res = src.resolve()
+        _skip_dir = None
+        try:
+            if str(_out_res).startswith(str(_src_res) + os.sep):
+                _skip_dir = _out_res
+        except Exception:
+            _skip_dir = None
+
+        # 收集待打包文件
+        entries = []  # (Path, arcname)
+        if src.is_file():
+            if not _excluded(src.name):
+                entries.append((src, src.name))
+        elif src.is_dir():
+            for root, dirs, files in os.walk(src):
+                dirs[:] = sorted(
+                    d for d in dirs
+                    if not _excluded(d, str(Path(root, d).relative_to(src)))
+                )
+                for fn in sorted(files):
+                    fp = Path(root) / fn
+                    rel = str(fp.relative_to(src)).replace("\\", "/")
+                    if fp.is_symlink() or not fp.is_file():
+                        continue
+                    if _skip_dir is not None:
+                        try:
+                            _fp_res = fp.resolve()
+                            if _fp_res == _skip_dir or str(_fp_res).startswith(str(_skip_dir) + os.sep):
+                                continue
+                        except Exception:
+                            pass
+                    if _excluded(fn, rel):
+                        continue
+                    entries.append((fp, rel))
+        else:
+            return {"ok": False, "error": f"不支持的路径类型: {src}"}
+
+        if not entries:
+            return {"ok": False, "error": "没有可打包的文件（可能都被排除规则过滤了）"}
+
+        def _sanitize_name(name: str) -> str:
+            n = Path(str(name or "")).name
+            n = re.sub(r'[\\/:*?"<>|]+', "_", n).strip(" .")
+            if not n:
+                n = "archive.zip"
+            if not n.lower().endswith(".zip"):
+                n += ".zip"
+            return n
+
+        if zip_name and str(zip_name).strip():
+            desired_name = _sanitize_name(zip_name)
+        else:
+            base = src.stem if src.is_file() else src.name
+            safe_base = re.sub(r'[\\/:*?"<>|]+', "_", base).strip(" .") or "archive"
+            desired_name = f"{safe_base}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
+
+        def _unique_path(p: Path) -> Path:
+            if not p.exists():
+                return p
+            stem, suffix = p.stem, p.suffix
+            for i in range(1, 1000):
+                cand = p.with_name(f"{stem}_{i}{suffix}")
+                if not cand.exists():
+                    return cand
+            return p.with_name(f"{stem}_{int(time.time())}{suffix}")
+
+        final_single = _unique_path(out_dir / desired_name)
+        try:
+            max_part = float(max_part_mb)
+        except (TypeError, ValueError):
+            max_part = 19.0
+        max_bytes = 0
+        if max_part > 0:
+            max_bytes = int(max_part * 1024 * 1024)
+            # 预留 zip 中央目录和缓冲空间
+            if max_bytes > 1024 * 1024:
+                max_bytes -= 512 * 1024
+
+        def _write_entries(path: Path, items) -> None:
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+                for fp, arc in items:
+                    zf.write(fp, arc)
+
+        skipped_output = 0
+        part_paths = []
+        if max_bytes <= 0:
+            # 不分卷
+            out_path = final_single
+            try:
+                with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+                    for fp, arc in entries:
+                        if fp.resolve() in (out_path.resolve(),):
+                            skipped_output += 1
+                            continue
+                        zf.write(fp, arc)
+            except Exception:
+                if out_path.exists():
+                    try:
+                        out_path.unlink()
+                    except Exception:
+                        pass
+                raise
+            part_paths = [out_path]
+            oversized_note = ""
+        else:
+            # 自动分卷：超出单卷上限时回退最后一个文件并开新卷
+            stem = final_single.stem
+            part_index = 1
+            part_path = _unique_path(out_dir / f"{stem}_part{part_index}.zip")
+            zf = zipfile.ZipFile(part_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True)
+            part_entries = []
+            try:
+                for fp, arc in entries:
+                    if fp.resolve() == final_single.resolve():
+                        skipped_output += 1
+                        continue
+                    part_entries.append((fp, arc))
+                    zf.write(fp, arc)
+                    try:
+                        zf.fp.flush()
+                    except Exception:
+                        pass
+                    try:
+                        current_size = part_path.stat().st_size
+                    except Exception:
+                        current_size = 0
+                    if current_size > max_bytes and len(part_entries) > 1:
+                        last = part_entries.pop()
+                        zf.close()
+                        _write_entries(part_path, part_entries)
+                        part_paths.append(part_path)
+                        part_index += 1
+                        part_path = _unique_path(out_dir / f"{stem}_part{part_index}.zip")
+                        part_entries = [last]
+                        zf = zipfile.ZipFile(part_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True)
+                        zf.write(last[0], last[1])
+            finally:
+                try:
+                    zf.close()
+                except Exception:
+                    pass
+            if part_entries:
+                part_paths.append(part_path)
+            elif part_path.exists() and part_path not in part_paths:
+                try:
+                    part_path.unlink()
+                except Exception:
+                    pass
+            oversized_note = ""
+            if part_paths and len(part_paths) == 1:
+                # 未真正分卷：改回用户期望的文件名
+                try:
+                    if part_paths[0].name != final_single.name:
+                        if final_single.exists():
+                            final_single = _unique_path(out_dir / desired_name)
+                        part_paths[0].rename(final_single)
+                        part_paths[0] = final_single
+                except Exception:
+                    pass
+            for p in part_paths:
+                if p.exists() and p.stat().st_size > max_part * 1024 * 1024:
+                    oversized_note = (
+                        f"注意：单个文件或分卷 {p.name} 超过 {max_part:g}MB，"
+                        f"QQ/企业微信可能无法发送。"
+                    )
+                    break
+
+        if not part_paths:
+            return {"ok": False, "error": "打包失败：没有生成压缩包"}
+
+        sizes = [p.stat().st_size for p in part_paths if p.exists()]
+        first_size = sizes[0] if sizes else 0
+        total_size = sum(sizes)
+        result = {
+            "ok": True,
+            "type": "zip",
+            "path": str(part_paths[0]),
+            "paths": [str(p) for p in part_paths],
+            "parts": len(part_paths),
+            "files": len(entries) - skipped_output,
+            "size": first_size,
+            "total_size": total_size,
+            "size_mb": round(first_size / 1048576, 2),
+            "total_size_mb": round(total_size / 1048576, 2),
+            "message": (
+                f"已打包 {len(entries) - skipped_output} 个文件，"
+                f"{'分 ' + str(len(part_paths)) + ' 卷，' if len(part_paths) > 1 else ''}"
+                f"共 {round(total_size / 1048576, 2)}MB，已放入交付目录，会随回复自动发送。"
+            ),
+        }
+        if oversized_note:
+            result["warning"] = oversized_note
+        return result
     except Exception as e:
         return {"ok": False, "error": str(e)}
 

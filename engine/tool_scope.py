@@ -21,7 +21,7 @@ _SCOPE = contextvars.ContextVar("workingagent_tool_scope", default=None)
 GUEST_ALLOWED = {
     # 沙箱内文件操作
     "read_file", "write_file", "list_directory", "search_files", "search_in_file",
-    "read_office", "annotate_pdf",
+    "create_zip", "read_office", "annotate_pdf",
     # 文档产出（create_ppt 未列入：它的 code 分支会执行 Python）
     "create_pdf", "create_word", "create_excel",
     # 联网查询：fetch_url 在访客下强制只走模型原生抓取

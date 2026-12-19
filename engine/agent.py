@@ -1059,6 +1059,10 @@ class ConsciousnessAgent:
                     image_path = step_result.get("image_path", "")
                     if file_path and file_type in _FILE_TYPES:
                         _publish(file_path, "file")
+                    # create_zip 等工具可能一次交付多个文件/分卷
+                    for extra_path in (step_result.get("paths") or []):
+                        if isinstance(extra_path, str) and extra_path:
+                            _publish(extra_path, "file")
                     if file_path and file_type in _IMG_TYPES:
                         _publish(file_path, "img")
                     if file_path and file_type in _VIDEO_TYPES:
