@@ -71,6 +71,7 @@ class ImageManager:
         category: str,
         label: str = "",
         gps: Optional[dict] = None,
+        camera_id: str = "default",
     ) -> Optional[str]:
         """
         保存图片并返回相对路径（相对于 IMAGE_ROOT）。
@@ -78,6 +79,7 @@ class ImageManager:
         category: space / event / person / outdoor
         label: 空间名/人名/事件描述（用于文件名）
         gps: {"lat": ..., "lng": ...}，outdoor 必填
+        camera_id: 多摄像头时按摄像头分目录，default 保持旧目录结构
         """
         if not img_bytes or len(img_bytes) < 100:
             return None
@@ -87,8 +89,16 @@ class ImageManager:
             category = "event"
 
         filename = self._generate_filename(category, label, gps)
-        rel_path = f"{category}/{filename}"
+        cam = (camera_id or "default").strip()
+        if cam and cam != "default":
+            safe_cam = "".join(
+                c for c in cam[:40] if c.isalnum() or c in "_-."
+            ) or "camera"
+            rel_path = f"{safe_cam}/{category}/{filename}"
+        else:
+            rel_path = f"{category}/{filename}"
         abs_path = self.root / rel_path
+        abs_path.parent.mkdir(parents=True, exist_ok=True)
 
         # 压缩保存
         try:
@@ -274,18 +284,13 @@ class ImageManager:
         except Exception:
             pass
 
-        # 总量超限
+        # 总量超限（兼容多摄像头子目录）
         try:
-            total = sum(
-                len(list((self.root / cat).glob("*.jpg")))
-                for cat in ("space", "event", "person", "outdoor")
-            )
+            all_images = list(self.root.rglob("*.jpg"))
+            total = len(all_images)
             if total > max_total:
                 # 按修改时间排序，删除最旧的
-                all_files = []
-                for cat in ("space", "event", "person", "outdoor"):
-                    for f in (self.root / cat).glob("*.jpg"):
-                        all_files.append((f.stat().st_mtime, f))
+                all_files = [(f.stat().st_mtime, f) for f in all_images]
                 all_files.sort()
                 to_delete = total - max_total
                 for _, f in all_files[:to_delete]:
@@ -315,14 +320,17 @@ class ImageManager:
         return p if p.exists() else None
 
     def count_images(self) -> dict:
-        """统计各类别图片数量"""
-        counts = {}
-        for cat in ("space", "event", "person", "outdoor"):
-            cat_dir = self.root / cat
-            if cat_dir.exists():
-                counts[cat] = len(list(cat_dir.glob("*.jpg")))
-            else:
-                counts[cat] = 0
+        """统计各类别图片数量（兼容多摄像头子目录）"""
+        counts = {cat: 0 for cat in ("space", "event", "person", "outdoor")}
+        try:
+            for f in self.root.rglob("*.jpg"):
+                parts = f.relative_to(self.root).parts
+                for cat in counts:
+                    if cat in parts:
+                        counts[cat] += 1
+                        break
+        except Exception:
+            pass
         counts["total"] = sum(counts.values())
         return counts
 

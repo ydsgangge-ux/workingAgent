@@ -27,6 +27,7 @@ from typing import Callable, Optional
 from .memory_schema import VisualMemory
 from .mock_sensors import SensorPacket
 from .visual_memory_store import VisualMemoryStore
+from .camera_manager import CameraManager
 
 
 class Bridge:
@@ -50,6 +51,7 @@ class Bridge:
         self._sensor_source = ""        # 最近一次传感器来源："real" / "mock"
         self._sensor_updated_at = 0.0   # 最近一次传感器更新时间戳
         self._last_camera_frame_at = 0.0  # 最近一次成功取到摄像头画面的时间
+        self._last_camera_frame_by_cam = {}  # camera_id -> 最近取帧时间
         self._periodic_thread = None
         self._periodic_stop = threading.Event()
         self._audio_pipeline = None
@@ -71,8 +73,15 @@ class Bridge:
         except Exception:
             pass
 
-        self._start_sensor_stream()
         self._start_phone_sensor()
+        self._camera_manager = CameraManager(
+            self._ha_cfg,
+            phone_sensor=self._phone_sensor,
+            store=self._store,
+            on_frame=self.note_camera_frame,
+        )
+
+        self._start_sensor_stream()
         self._start_periodic_capture()
         self._start_audio_pipeline()
 
@@ -168,16 +177,18 @@ class Bridge:
 
     # ── 接口3：A 层主动查询视觉记忆 ──────────────────
 
-    def query_visual_memory(self, natural_language_query: str) -> str:
+    def query_visual_memory(self, natural_language_query: str,
+                            camera_id: Optional[str] = None,
+                            top_k: int = 3) -> str:
         """
         接收 A 层的自然语言查询，检索视觉记忆库，
         返回格式化文字结果供 A 层直接使用。
 
-        使用方式（在 agent 提示词中）：
-            bridge.query_visual_memory("扳手在哪里")
-            → "扳手最后一次看到是在工位B桌面左侧，14:32记录"
+        camera_id 不为空时只搜索该摄像头看到的记忆。
         """
-        results = self._store.search(natural_language_query, top_k=3)
+        results = self._store.search(
+            natural_language_query, top_k=top_k, camera_id=camera_id
+        )
         if not results:
             return f"未找到与「{natural_language_query}」相关的视觉记忆"
 
@@ -188,9 +199,14 @@ class Bridge:
             conf = r.get("vision_confidence", 0)
             imp = r.get("importance", 0)
             img = r.get("image_path", "")
+            cam_name = r.get("camera_name") or ""
+            cam_id = r.get("camera_id") or ""
+            cam_info = ""
+            if cam_id and cam_id != "default":
+                cam_info = f"，来源: {cam_name or cam_id}"
             img_info = f"，图片: {img}" if img else ""
             lines.append(
-                f"{i}. [{ts}] {desc}（置信度{conf:.2f}，重要性{imp:.2f}{img_info}）"
+                f"{i}. [{ts}] {desc}（置信度{conf:.2f}，重要性{imp:.2f}{cam_info}{img_info}）"
             )
         return "\n".join(lines)
 
@@ -206,24 +222,80 @@ class Bridge:
         except Exception:
             return s[:16].replace("T", " ")
 
-    def note_camera_frame(self, ts: float):
+    def note_camera_frame(self, ts: float, camera_id: Optional[str] = None):
         """记录一次成功取帧时间（定时抓帧或用户主动看摄像头时调用）"""
         if ts > 0:
             self._last_camera_frame_at = ts
+            if camera_id:
+                self._last_camera_frame_by_cam[camera_id] = ts
 
-    def has_live_camera(self, max_age: float = 600.0) -> bool:
+    def has_live_camera(self, max_age: float = 600.0,
+                        camera_id: Optional[str] = None) -> bool:
         """摄像头在 max_age 秒内成功取到过画面（不要求画面有变化）"""
-        return (self._last_camera_frame_at > 0
-                and time.time() - self._last_camera_frame_at <= max_age)
+        if camera_id:
+            ts = self._last_camera_frame_by_cam.get(camera_id, 0)
+        else:
+            ts = self._last_camera_frame_at
+        return ts > 0 and time.time() - ts <= max_age
+
+    # ── 多摄像头接口 ──────────────────────────────────
+
+    def list_cameras(self) -> list:
+        try:
+            return self._camera_manager.list_cameras()
+        except Exception:
+            return []
+
+    def capture_scene(self, camera_id: Optional[str] = None,
+                      force: bool = True, text: str = "") -> Optional[VisualMemory]:
+        """主动抓拍指定/默认摄像头；text 可包含摄像头名称或位置来自动选择"""
+        try:
+            return self._camera_manager.capture(
+                camera_id=camera_id, force=force, text=text
+            )
+        except Exception as e:
+            print(f"[Bridge] 主动抓拍失败: {e}")
+            return None
+
+    def update_camera_pose(self, camera_id: Optional[str], pose: Optional[dict]) -> bool:
+        """更新机器人摄像头位姿（供里程计/传感器线程调用）"""
+        try:
+            src = self._camera_manager.get_source(camera_id)
+            if not src:
+                return False
+            src.update_pose(pose)
+            return True
+        except Exception:
+            return False
 
     def get_recent_vision(self, limit: int = 3,
-                          max_age: Optional[float] = None) -> str:
+                          max_age: Optional[float] = None,
+                          camera_id: Optional[str] = None) -> str:
         """
         获取最近 N 条视觉记忆，按时间倒序。
         用于 A 层上下文注入，不需要关键词匹配。
         max_age: 只保留 N 秒内的记录；None 表示不限时间。
+        camera_id: 指定摄像头；为空时单摄像头走旧逻辑，多摄像头各取最近一条。
         """
-        results = self._store.get_recent(limit=limit)
+        multi = False
+        if not camera_id:
+            try:
+                enabled_ids = self._camera_manager.get_camera_ids()
+                multi = len(enabled_ids) > 1
+            except Exception:
+                multi = False
+
+        if camera_id:
+            results = self._store.get_recent(limit=limit, camera_id=camera_id)
+        elif multi:
+            results = []
+            for cid in self._camera_manager.get_camera_ids():
+                results.extend(self._store.get_recent(limit=1, camera_id=cid))
+            results.sort(key=lambda r: r.get("timestamp") or "", reverse=True)
+            results = results[:limit]
+        else:
+            results = self._store.get_recent(limit=limit)
+
         if max_age is not None:
             results = [r for r in results
                        if self._is_fresh(r.get("timestamp"), max_age)]
@@ -235,7 +307,12 @@ class Bridge:
             desc = r.get("description", "")
             ts = self._format_local_time(r.get("timestamp", ""))
             conf = r.get("vision_confidence", 0)
-            line = f"{i}. [{ts}] {desc}（置信度{conf:.2f}）"
+            cam_name = r.get("camera_name") or ""
+            cam_id = r.get("camera_id") or ""
+            cam_prefix = ""
+            if cam_id and cam_id != "default":
+                cam_prefix = f"[{cam_name or cam_id}] "
+            line = f"{i}. {cam_prefix}[{ts}] {desc}（置信度{conf:.2f}）"
 
             persons_raw = r.get("persons", "")
             if persons_raw:
@@ -402,33 +479,30 @@ class Bridge:
     # ── 接口5：定时抓帧 ──────────────────────────────
 
     def _start_periodic_capture(self):
-        """启动后台定时抓帧线程（待机5分钟/活跃30秒一帧，每6小时清理一次）"""
-        _loop_count = 0
-        CLEANUP_EVERY = 72
+        """启动后台定时抓帧线程（支持多摄像头，各自独立间隔与状态）"""
+        _last_cleanup = time.time()
+        CLEANUP_INTERVAL = 6 * 3600
 
         def _capture_once():
             try:
-                from .vision_pipeline import VisionPipeline
-                vp = VisionPipeline(phone_sensor=self._phone_sensor)
-                try:
-                    result = vp.run_once(on_frame=self.note_camera_frame)
-                finally:
-                    # 兜底：取帧回调没触发时再用最终值补记一次
-                    self.note_camera_frame(getattr(vp, "_last_frame_at", 0))
-                if result and result.persons:
-                    names = [p.get("name", "?") for p in result.persons]
-                    _log_event(f"[定时视觉] 检测到人物: {', '.join(names)}")
-                elif result:
-                    _log_event(f"[定时视觉] {result.description[:60]}")
+                results = self._camera_manager.capture_due(self._capture_interval)
+                for cid, result in results:
+                    self.note_camera_frame(time.time(), cid)
+                    src = self._camera_manager.get_source(cid)
+                    label = getattr(src, "name", "") or cid
+                    if result and result.persons:
+                        names = [p.get("name", "?") for p in result.persons]
+                        _log_event(f"[定时视觉:{label}] 检测到人物: {', '.join(names)}")
+                    elif result:
+                        _log_event(f"[定时视觉:{label}] {result.description[:60]}")
             except Exception as e:
                 print(f"[Bridge] 定时抓帧失败: {e}")
 
         def _cleanup_if_due():
-            nonlocal _loop_count
-            _loop_count += 1
-            if _loop_count < CLEANUP_EVERY:
+            nonlocal _last_cleanup
+            if time.time() - _last_cleanup < CLEANUP_INTERVAL:
                 return
-            _loop_count = 0
+            _last_cleanup = time.time()
             try:
                 self._store.decay_importance()
                 self._store.cleanup()
@@ -448,7 +522,9 @@ class Bridge:
             # 启动立刻抓一帧，避免启动后一个抓帧周期内被判定为"摄像头离线"
             _capture_once()
             while not self._periodic_stop.is_set():
-                if self._periodic_stop.wait(timeout=self._capture_interval):
+                # 用较短 tick 轮询，保证不同摄像头可配置独立间隔
+                tick = max(0.5, min(float(self._capture_interval), 5.0))
+                if self._periodic_stop.wait(timeout=tick):
                     break
 
                 if self._mode == "dialog":

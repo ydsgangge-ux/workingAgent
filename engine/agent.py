@@ -339,7 +339,12 @@ class ConsciousnessAgent:
         保留对象、人物动作、事件、置信度等精细度，与「发图片附件」一致，
         而非只给一句 description 摘要。
         """
-        parts = [f"描述: {getattr(mem, 'description', '')}"]
+        parts = []
+        cam_id = getattr(mem, "camera_id", "") or ""
+        if cam_id and cam_id != "default":
+            cam_label = getattr(mem, "camera_name", "") or cam_id
+            parts.append(f"来源摄像头: {cam_label} ({cam_id})")
+        parts.append(f"描述: {getattr(mem, 'description', '')}")
         objs = getattr(mem, "objects", None) or []
         if objs:
             names = []
@@ -595,13 +600,19 @@ class ConsciousnessAgent:
         live_vision_detail = ""   # 本帧精细识别结果，供注入
         if self.bridge and any(kw in user_input for kw in _vision_keywords):
             try:
-                from hardware.vision_pipeline import VisionPipeline
-                _vp = VisionPipeline()
-                result = _vp.run_once(
-                    force=True, on_frame=self.bridge.note_camera_frame)
+                if hasattr(self.bridge, "capture_scene"):
+                    result = self.bridge.capture_scene(
+                        camera_id=None, force=True, text=user_input)
+                else:
+                    from hardware.vision_pipeline import VisionPipeline
+                    _vp = VisionPipeline()
+                    result = _vp.run_once(
+                        force=True, on_frame=self.bridge.note_camera_frame)
                 if result:
                     live_vision_detail = self._describe_visual_memory(result)
-                    self._log("视觉触发", f"实时精细分析完成: {result.description[:60]}")
+                    cam = getattr(result, "camera_name", "") or getattr(result, "camera_id", "")
+                    cam_tag = f"[{cam}] " if cam else ""
+                    self._log("视觉触发", f"{cam_tag}实时精细分析完成: {result.description[:60]}")
                 else:
                     self._log("视觉触发", "实时分析无结果")
             except Exception as e:

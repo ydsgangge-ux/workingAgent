@@ -19,13 +19,35 @@ import requests
 class HACamera:
     """摄像头截图：手机优先 → RTSP → HA API"""
 
-    def __init__(self, config_path: str = "ha_config.json"):
+    def __init__(self, config_path: str = "ha_config.json",
+                 config: Optional[dict] = None):
         self._ha_url = ""
         self._token = ""
         self._entity_id = ""
         self._rtsp_url = ""
         self._phone_url = ""
-        self._load_config(config_path)
+        self._label = (config or {}).get("camera_id") or ""
+        if config is not None:
+            self._apply_config(config)
+        else:
+            self._load_config(config_path)
+
+    def _apply_config(self, cfg: dict):
+        self._ha_url = str(cfg.get("base_url", "") or "").rstrip("/")
+        self._token = str(cfg.get("token", "") or "")
+        self._rtsp_url = str(cfg.get("rtsp_url", "") or "")
+        self._phone_url = str(cfg.get("phone_url", "") or "")
+        devices = cfg.get("devices", {}) or {}
+        self._entity_id = cfg.get("entity_id") or devices.get("摄像头", "")
+        tag = f":{self._label}" if self._label else ""
+        if self._phone_url:
+            print(f"[HACamera{tag}] 手机摄像头已配置: {self._phone_url}")
+        if self._rtsp_url:
+            print(f"[HACamera{tag}] RTSP 已配置: {self._rtsp_url[:40]}...")
+        if all([self._ha_url, self._token, self._entity_id]):
+            print(f"[HACamera{tag}] HA API 已配置: {self._ha_url} / {self._entity_id}")
+        if not self._phone_url and not self._rtsp_url and not all([self._ha_url, self._token, self._entity_id]):
+            print(f"[HACamera{tag}] 配置不完整，需要 phone_url / rtsp_url / HA API 配置")
 
     def _load_config(self, config_path: str):
         # 尝试多个路径：当前工作目录 → ha_camera.py 所在的项目根目录
@@ -44,23 +66,7 @@ class HACamera:
 
         try:
             cfg = json.loads(p.read_text(encoding="utf-8"))
-            self._ha_url = cfg.get("base_url", "").rstrip("/")
-            self._token = cfg.get("token", "")
-            self._rtsp_url = cfg.get("rtsp_url", "")
-            self._phone_url = cfg.get("phone_url", "")
-
-            devices = cfg.get("devices", {})
-            self._entity_id = devices.get("摄像头", "")
-
-            if self._phone_url:
-                print(f"[HACamera] 手机摄像头已配置: {self._phone_url}")
-            if self._rtsp_url:
-                print(f"[HACamera] RTSP 已配置: {self._rtsp_url[:40]}...")
-            if all([self._ha_url, self._token, self._entity_id]):
-                print(f"[HACamera] HA API 已配置: {self._ha_url} / {self._entity_id}")
-
-            if not self._phone_url and not self._rtsp_url and not all([self._ha_url, self._token, self._entity_id]):
-                print("[HACamera] 配置不完整，需要 phone_url / rtsp_url / HA API 配置")
+            self._apply_config(cfg)
         except Exception as e:
             print(f"[HACamera] 读取配置失败: {e}")
 

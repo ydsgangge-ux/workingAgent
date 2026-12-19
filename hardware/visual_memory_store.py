@@ -30,6 +30,13 @@ class VisualMemoryStore:
                     scene_type        TEXT,
                     memory_type       TEXT,
                     timestamp         TEXT,
+                    camera_id         TEXT DEFAULT 'default',
+                    camera_name       TEXT DEFAULT '',
+                    source_type       TEXT DEFAULT 'fixed',
+                    camera_location   TEXT DEFAULT '',
+                    observer_id       TEXT DEFAULT '',
+                    robot_pose        TEXT,
+                    captured_at       TEXT,
                     gps               TEXT,
                     gps_accuracy      REAL,
                     indoor_coords     TEXT,
@@ -55,6 +62,10 @@ class VisualMemoryStore:
             )
             # 兼容旧表：自动添加新字段
             self._migrate_schema(conn)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_memory_camera "
+                "ON visual_memory(camera_id)"
+            )
             conn.commit()
 
     def _migrate_schema(self, conn):
@@ -68,6 +79,13 @@ class VisualMemoryStore:
                 "pinned": "INTEGER DEFAULT 0",
                 "user_id": "TEXT DEFAULT 'default'",
                 "user_name": "TEXT DEFAULT ''",
+                "camera_id": "TEXT DEFAULT 'default'",
+                "camera_name": "TEXT DEFAULT ''",
+                "source_type": "TEXT DEFAULT 'fixed'",
+                "camera_location": "TEXT DEFAULT ''",
+                "observer_id": "TEXT DEFAULT ''",
+                "robot_pose": "TEXT",
+                "captured_at": "TEXT",
             }
             for col, col_type in new_cols.items():
                 if col not in existing:
@@ -83,19 +101,30 @@ class VisualMemoryStore:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO visual_memory
-                (node_id, scene_type, memory_type, timestamp, gps, gps_accuracy,
+                (node_id, scene_type, memory_type, timestamp,
+                 camera_id, camera_name, source_type, camera_location,
+                 observer_id, robot_pose, captured_at,
+                 gps, gps_accuracy,
                  indoor_coords, landmark_ref, location_confidence, description,
                  objects, persons, event_summary, subjective_note,
                  image_path, image_category, pinned, importance,
                  vision_confidence, last_accessed, access_count,
                  user_id, user_name)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     mem.node_id,
                     mem.scene_type,
                     mem.memory_type,
                     mem.timestamp,
+                    getattr(mem, "camera_id", "default") or "default",
+                    getattr(mem, "camera_name", "") or "",
+                    getattr(mem, "source_type", "fixed") or "fixed",
+                    getattr(mem, "camera_location", "") or "",
+                    getattr(mem, "observer_id", "") or "",
+                    json.dumps(getattr(mem, "robot_pose", None), ensure_ascii=False)
+                    if getattr(mem, "robot_pose", None) else None,
+                    getattr(mem, "captured_at", "") or "",
                     json.dumps(mem.gps, ensure_ascii=False) if mem.gps else None,
                     mem.gps_accuracy,
                     json.dumps(mem.indoor_coords, ensure_ascii=False)
@@ -123,17 +152,27 @@ class VisualMemoryStore:
     # ── A层检索（第一版：LIKE 文本匹配） ─────────────
     # TODO v2: 替换为向量检索（embedding + cosine）
 
-    def search(self, query: str, top_k: int = 5) -> list:
+    def search(self, query: str, top_k: int = 5,
+               camera_id: Optional[str] = None) -> list:
         """
         语义检索：仅走 description 字段。
         命中后自动 +0.05 importance（模拟记忆强化）。
+        camera_id 不为空时只检索指定摄像头的记忆。
         """
         with sqlite3.connect(self.db_path) as conn:
-            cur = conn.execute(
-                "SELECT * FROM visual_memory WHERE description LIKE ?"
-                " ORDER BY importance DESC LIMIT ?",
-                (f"%{query}%", top_k),
-            )
+            if camera_id:
+                cur = conn.execute(
+                    "SELECT * FROM visual_memory WHERE description LIKE ? "
+                    "AND COALESCE(camera_id, 'default') = ? "
+                    "ORDER BY importance DESC LIMIT ?",
+                    (f"%{query}%", camera_id, top_k),
+                )
+            else:
+                cur = conn.execute(
+                    "SELECT * FROM visual_memory WHERE description LIKE ?"
+                    " ORDER BY importance DESC LIMIT ?",
+                    (f"%{query}%", top_k),
+                )
             rows = self._fetch_rows(cur)
 
         for row in rows:
@@ -199,13 +238,13 @@ class VisualMemoryStore:
                 "  GROUP BY description ORDER BY timestamp DESC LIMIT 1"
                 ")"
             )
-            # person: 同一人只保留最近3条
+            # person: 同一人 + 同一摄像头只保留最近3条（多摄像头互不覆盖）
             person_rows = conn.execute(
-                "SELECT persons, node_id, timestamp FROM visual_memory "
-                "WHERE memory_type = 'person' ORDER BY timestamp DESC"
+                "SELECT persons, node_id, timestamp, COALESCE(camera_id, 'default') "
+                "FROM visual_memory WHERE memory_type = 'person' ORDER BY timestamp DESC"
             ).fetchall()
             seen_persons = {}
-            for persons_json, node_id, ts in person_rows:
+            for persons_json, node_id, ts, cam_id in person_rows:
                 try:
                     persons = json.loads(persons_json) if isinstance(persons_json, str) else (persons_json or [])
                 except Exception:
@@ -214,8 +253,8 @@ class VisualMemoryStore:
                     pid = p.get("id", p.get("name", ""))
                     if not pid:
                         continue
-                    seen_persons.setdefault(pid, []).append(node_id)
-            for pid, node_ids in seen_persons.items():
+                    seen_persons.setdefault((pid, cam_id), []).append(node_id)
+            for _key, node_ids in seen_persons.items():
                 if len(node_ids) > 3:
                     for nid in node_ids[3:]:
                         conn.execute(
@@ -270,14 +309,31 @@ class VisualMemoryStore:
             rows = self._fetch_rows(cur)
             return rows[0] if rows else None
 
-    def get_recent(self, limit: int = 10) -> list:
-        """按时间倒序取最近 N 条视觉记忆。"""
+    def get_recent(self, limit: int = 10,
+                   camera_id: Optional[str] = None) -> list:
+        """按时间倒序取最近 N 条视觉记忆，可按 camera_id 过滤。"""
+        with sqlite3.connect(self.db_path) as conn:
+            if camera_id:
+                cur = conn.execute(
+                    "SELECT * FROM visual_memory "
+                    "WHERE COALESCE(camera_id, 'default') = ? "
+                    "ORDER BY timestamp DESC LIMIT ?",
+                    (camera_id, limit),
+                )
+            else:
+                cur = conn.execute(
+                    "SELECT * FROM visual_memory ORDER BY timestamp DESC LIMIT ?",
+                    (limit,),
+                )
+            return self._fetch_rows(cur)
+
+    def list_cameras_in_memory(self) -> list:
+        """返回视觉记忆中实际出现过的 camera_id 列表。"""
         with sqlite3.connect(self.db_path) as conn:
             cur = conn.execute(
-                "SELECT * FROM visual_memory ORDER BY timestamp DESC LIMIT ?",
-                (limit,),
+                "SELECT DISTINCT COALESCE(camera_id, 'default') FROM visual_memory"
             )
-            return self._fetch_rows(cur)
+            return [r[0] for r in cur.fetchall() if r[0]]
 
     def count(self) -> int:
         with sqlite3.connect(self.db_path) as conn:

@@ -3139,18 +3139,41 @@ def set_bridge(bridge):
     parameters={
         "query": {"type": "string", "description": "要搜索的内容，如物品名、场景描述、人物等", "required": True},
         "top_k": {"type": "integer", "description": "返回最多几条结果，默认5"},
+        "camera_id": {"type": "string", "description": "可选，只搜索指定摄像头（如 go2_front、default）；不填搜索全部"},
     },
     risk="low",
 )
-def search_visual_memory(query: str, top_k: int = 5) -> Dict:
+def search_visual_memory(query: str, top_k: int = 5, camera_id: str = "") -> Dict:
     """搜索视觉记忆库"""
     bridge = _get_bridge()
     if not bridge:
         return {"ok": False, "error": "视觉系统未启动"}
 
     try:
-        result = bridge.query_visual_memory(query)
+        result = bridge.query_visual_memory(
+            query, camera_id=(camera_id or None), top_k=top_k
+        )
         return {"ok": True, "results": result}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@register_tool(
+    name="list_cameras",
+    description=(
+        "列出当前已配置的摄像头（固定摄像头、手机、机器人等）及其位置、类型、"
+        "是否在线/移动。用户问'有哪些摄像头''机器人摄像头现在怎么样'时使用。"
+    ),
+    parameters={},
+    risk="low",
+)
+def list_cameras() -> Dict:
+    bridge = _get_bridge()
+    if not bridge:
+        return {"ok": False, "error": "视觉系统未启动"}
+    try:
+        cameras = bridge.list_cameras() if hasattr(bridge, "list_cameras") else []
+        return {"ok": True, "cameras": cameras}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -3160,23 +3183,31 @@ def search_visual_memory(query: str, top_k: int = 5) -> Dict:
     description=(
         "立即拍摄当前画面并分析。"
         "当用户让你看某个东西、描述当前环境、确认某个物品时使用。"
+        "支持指定摄像头（如用户说'看看机器狗前面''看看办公室摄像头'）。"
         "例如：'你看看这个'、'帮我看看桌上有什么'、'现在什么情况'"
     ),
     parameters={
         "question": {"type": "string", "description": "关于当前画面的问题，如'桌上有什么'、'这个是什么'", "required": False},
+        "camera_id": {"type": "string", "description": "可选，指定摄像头 ID；不填自动按问题文本匹配或使用默认摄像头"},
     },
     risk="low",
 )
-def capture_current_scene(question: str = "") -> Dict:
+def capture_current_scene(question: str = "", camera_id: str = "") -> Dict:
     """立即拍摄并分析当前画面"""
     bridge = _get_bridge()
     if not bridge:
         return {"ok": False, "error": "视觉系统未启动"}
 
     try:
-        from hardware.vision_pipeline import VisionPipeline
-        vp = VisionPipeline(phone_sensor=bridge._phone_sensor)
-        result = vp.run_once(force=True)
+        result = None
+        if hasattr(bridge, "capture_scene"):
+            result = bridge.capture_scene(
+                camera_id=(camera_id or None), force=True, text=question or ""
+            )
+        else:
+            from hardware.vision_pipeline import VisionPipeline
+            vp = VisionPipeline(phone_sensor=bridge._phone_sensor)
+            result = vp.run_once(force=True)
         if result:
             info = {
                 "ok": True,
@@ -3186,9 +3217,15 @@ def capture_current_scene(question: str = "") -> Dict:
                 "persons": result.persons,
                 "event_summary": result.event_summary,
                 "vision_confidence": result.vision_confidence,
+                "camera_id": getattr(result, "camera_id", "default"),
+                "camera_name": getattr(result, "camera_name", ""),
+                "source_type": getattr(result, "source_type", "fixed"),
             }
             if result.gps:
                 info["gps"] = result.gps
+            pose = getattr(result, "robot_pose", None)
+            if pose:
+                info["robot_pose"] = pose
             return info
         else:
             return {"ok": False, "error": "画面无变化或分析失败"}

@@ -12,6 +12,7 @@ import re
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Literal, Callable
 
@@ -20,7 +21,7 @@ import numpy as np
 
 from .memory_schema import VisualMemory
 from .visual_memory_store import VisualMemoryStore
-from .ha_camera import HACamera
+from .camera_source import HACameraSource
 from .mock_camera import MockCamera
 from .prompts import (
     VISION_PROMPT_STANDARD,
@@ -104,15 +105,22 @@ def _unknown_face_id(embedding) -> Optional[str]:
 class VisionPipeline:
     """一次拍照→变化检测→分析→分类→存库的完整流水线"""
 
-    def __init__(self, phone_sensor=None):
-        self.ha_camera = HACamera()
+    def __init__(self, phone_sensor=None, camera=None, store=None, image_manager=None):
+        if camera is None:
+            camera = HACameraSource(
+                {"camera_id": "default", "name": "主摄像头", "source_type": "fixed"},
+                legacy=True,
+            )
+        self.camera = camera
+        self.camera_id = getattr(camera, "camera_id", "default") or "default"
+        self.ha_camera = getattr(camera, "_cam", camera)
         self.mock_camera = MockCamera()
-        self.store = VisualMemoryStore()
+        self.store = store if store is not None else VisualMemoryStore()
         self._vision_client = None
         self._prev_frame_gray: Optional[np.ndarray] = None
         self._last_space_time: float = 0
         self._phone_sensor = phone_sensor  # PhoneSensorClient，按需获取 GPS
-        self._image_mgr = None  # 延迟初始化 ImageManager
+        self._image_mgr = image_manager  # 延迟初始化 ImageManager
         self._last_img_bytes: Optional[bytes] = None  # 保留当前帧用于存图
         self._last_frame_at: float = 0.0               # 最近一次成功取到画面的时间
 
@@ -143,6 +151,7 @@ class VisionPipeline:
         # 保留当前帧用于后续存图
         self._last_img_bytes = img_bytes
         self._last_frame_at = time.time()
+        captured_at = datetime.now(timezone.utc).isoformat()
         if on_frame:
             try:
                 on_frame(self._last_frame_at)
@@ -151,10 +160,23 @@ class VisionPipeline:
 
         # ── 变化检测 ──
         if not force:
-            diff_score = self._compute_change(img_bytes)
-            if diff_score is not None and diff_score < _CHANGE_THRESHOLD:
-                _log_event(f"[变化检测] 无显著变化 (diff={diff_score:.1f})，跳过")
-                return None
+            moving = False
+            try:
+                moving = bool(
+                    getattr(self.camera, "is_mobile", False)
+                    and getattr(self.camera, "is_moving", lambda: False)()
+                )
+            except Exception:
+                moving = False
+            if moving:
+                # 机器人移动/转头时整幅画面都在变，帧差无意义，直接分析
+                self._prev_frame_gray = None
+                _log_event(f"[变化检测] 移动摄像头正在运动，跳过帧差 ({self.camera_id})")
+            else:
+                diff_score = self._compute_change(img_bytes)
+                if diff_score is not None and diff_score < _CHANGE_THRESHOLD:
+                    _log_event(f"[变化检测] 无显著变化 (diff={diff_score:.1f})，跳过")
+                    return None
 
         # ── 自动分类 ──
         if memory_type == "event":
@@ -165,6 +187,8 @@ class VisionPipeline:
             return None
 
         result.memory_type = memory_type
+        result.captured_at = captured_at
+        self._apply_camera_meta(result)
 
         if memory_type == "space":
             result.importance = max(result.importance, 0.9)
@@ -197,8 +221,33 @@ class VisionPipeline:
         self._maybe_save_image(img_bytes, result)
 
         self.store.insert(result)
-        _log_event(f"[视觉记忆已写入] ({memory_type}) {result.description}")
+        cam_tag = f"/{result.camera_id}" if result.camera_id and result.camera_id != "default" else ""
+        _log_event(f"[视觉记忆已写入] ({memory_type}{cam_tag}) {result.description}")
         return result
+
+    # ── 观测来源注入 ──────────────────────────────────
+
+    def _apply_camera_meta(self, result: VisualMemory):
+        cam = self.camera
+        result.camera_id = getattr(cam, "camera_id", "default") or "default"
+        result.camera_name = getattr(cam, "name", "") or ""
+        result.source_type = getattr(cam, "source_type", "fixed") or "fixed"
+        result.camera_location = getattr(cam, "location", "") or ""
+        result.observer_id = getattr(cam, "observer_id", "") or ""
+        try:
+            pose = cam.get_pose() if hasattr(cam, "get_pose") else None
+        except Exception:
+            pose = None
+        if pose:
+            result.robot_pose = pose
+            try:
+                x, y = pose.get("x"), pose.get("y")
+                if x is not None and y is not None and result.indoor_coords is None:
+                    result.indoor_coords = {
+                        "x": x, "y": y, "z": pose.get("z", 0),
+                    }
+            except Exception:
+                pass
 
     # ── GPS 注入 ──────────────────────────────────────
 
@@ -216,6 +265,9 @@ class VisionPipeline:
                       → 语义文本 + 置信度
             结果写入 VisualMemory 的 location 字段，并融入 description。
         """
+        # 机器人摄像头使用自身位姿，不套用手机 GPS
+        if getattr(self.camera, "source_type", "") == "robot":
+            return
         gps = self._get_gps_ws() or self._get_gps_http()
         if not gps:
             return
@@ -360,12 +412,13 @@ class VisionPipeline:
                 category=category,
                 label=label,
                 gps=result.gps,
+                camera_id=result.camera_id,
             )
 
             if rel_path:
                 result.image_path = rel_path
                 result.image_category = category
-                _log_event(f"[存图] 已保存: {category}/{rel_path.split('/')[-1]}")
+                _log_event(f"[存图] 已保存: {rel_path}")
 
         except Exception as e:
             print(f"[VisionPipeline] 存图失败: {e}")
@@ -430,13 +483,12 @@ class VisionPipeline:
         摄像头不可用时返回 None，不降级到 Mock（避免写入虚假视觉记忆）。
         """
         try:
-            # HACamera.capture() 已含 WebSocket → IP Webcam → RTSP → HA API 优先级
-            # 即使 available=False 也会尝试 WebSocket
-            img = self.ha_camera.capture()
+            # 固定/手机/RTSP 摄像头由 HACameraSource 统一封装；机器人走各自适配器
+            img = self.camera.capture()
             if img:
                 return img
         except Exception as e:
-            print(f"[VisionPipeline] 摄像头抓帧异常: {e}")
+            print(f"[VisionPipeline] 摄像头抓帧异常({self.camera_id}): {e}")
 
         print("[VisionPipeline] 无可用摄像头，跳过本轮视觉记忆")
         return None

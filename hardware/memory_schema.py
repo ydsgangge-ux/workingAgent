@@ -20,6 +20,15 @@ class VisualMemory:
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
 
+    # ── 观测来源字段（多摄像头 / 机器人） ──
+    camera_id: str = "default"            # 摄像头唯一 ID
+    camera_name: str = ""                 # 摄像头显示名
+    source_type: str = "fixed"            # fixed / phone / robot / upload
+    camera_location: str = ""             # 摄像头所在位置描述
+    observer_id: str = ""                 # 观测者 ID（如 go2）
+    robot_pose: Optional[dict] = None     # 机器人位姿 {"x","y","z","yaw","moving"}
+    captured_at: str = ""                 # 画面实际拍摄时间（ISO）
+
     # ── 位置字段（条件填充） ──
     gps: Optional[dict] = None          # {"lat": 31.2, "lng": 121.4}  室外必填
     gps_accuracy: Optional[float] = None  # 米
