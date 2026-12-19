@@ -161,20 +161,46 @@ def make_splash() -> QSplashScreen:
 _simlife_backend_started = False
 
 
+def _simlife_port_in_use(host: str = "127.0.0.1", port: int = 8769) -> bool:
+    """检查 SimLife 端口是否已有服务在监听（桌面端与网页服务可能同时运行）"""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.3)
+    try:
+        return s.connect_ex((host, port)) == 0
+    except Exception:
+        return False
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
 def _start_simlife_backend():
-    """启动 SimLife 后端服务。引擎重载时复用已有进程，避免端口 8769 冲突崩溃"""
+    """启动 SimLife 后端服务。引擎重载或另一实例已启动时复用现有服务，避免 8769 冲突"""
     global _simlife_backend_started
     if _simlife_backend_started:
+        return
+    if _simlife_port_in_use("127.0.0.1", 8769):
+        print("[SimLife] 端口 8769 已有后端在运行，复用现有服务")
+        _simlife_backend_started = True
         return
     try:
         from simlife.backend.main import app as simlife_app
         import uvicorn as _uvicorn
 
         def _run_simlife():
-            _uvicorn.run(simlife_app, host="127.0.0.1", port=8769,
-                         log_level="warning", access_log=False)
+            try:
+                _uvicorn.run(simlife_app, host="127.0.0.1", port=8769,
+                             log_level="warning", access_log=False)
+            except SystemExit:
+                print("[SimLife] 后端启动中止（端口 8769 可能被占用），将复用已有服务或回退文件模式")
+            except Exception as e:
+                print(f"[SimLife] 后端运行失败（{e}），将回退到文件读取模式")
 
-        threading.Thread(target=_run_simlife, daemon=True).start()
+        threading.Thread(target=_run_simlife, daemon=True,
+                         name="simlife-backend").start()
         _simlife_backend_started = True
     except Exception as e:
         print(f"[SimLife] 后端自动启动失败（{e}），将回退到文件读取模式")

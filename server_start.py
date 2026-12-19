@@ -196,6 +196,21 @@ except Exception as e:
 try:
     from simlife.backend.main import app as simlife_app
     import uvicorn as _uvicorn
+
+    def _simlife_port_in_use(host: str = "127.0.0.1", port: int = 8769) -> bool:
+        import socket
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(0.3)
+        try:
+            return s.connect_ex((host, port)) == 0
+        except Exception:
+            return False
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+
     def _run_simlife():
         import os as _os
         # 只监听本机：SimLife 接口没有鉴权（含 /api/reset），不能暴露到局域网
@@ -203,11 +218,21 @@ try:
         if host not in ("127.0.0.1", "localhost", "::1"):
             print(f"[SimLife] ⚠️ 正在监听 {host}，接口无鉴权（含 /api/reset），"
                   f"请勿暴露到公网或不可信网络")
-        _uvicorn.run(simlife_app, host=host,
-                      port=8769, log_level="warning", access_log=False)
-    _simlife_thread = threading.Thread(target=_run_simlife, daemon=True)
-    _simlife_thread.start()
-    print("[SimLife] 后端服务已在后台启动（端口 8769）")
+        try:
+            _uvicorn.run(simlife_app, host=host,
+                         port=8769, log_level="warning", access_log=False)
+        except SystemExit:
+            print("[SimLife] 后端启动中止（端口 8769 可能被占用），将复用已有服务或回退文件模式")
+        except Exception as e:
+            print(f"[SimLife] 后端运行失败（{e}），将回退到文件读取模式")
+
+    if _simlife_port_in_use("127.0.0.1", 8769):
+        print("[SimLife] 端口 8769 已有后端在运行，复用现有服务")
+    else:
+        _simlife_thread = threading.Thread(target=_run_simlife, daemon=True,
+                                           name="simlife-backend")
+        _simlife_thread.start()
+        print("[SimLife] 后端服务已在后台启动（端口 8769）")
 except Exception as e:
     print(f"[SimLife] 后端自动启动失败（{e}）")
 
