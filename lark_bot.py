@@ -533,9 +533,11 @@ class LarkBot:
         file_pat = re.compile(r"\[download:([^:\]]+):([^:\]]+)\]")
         image_pat = re.compile(r"\[image:([^:\]]+):([^:\]]+)\]")
         video_pat = re.compile(r"\[video:([^:\]]+):([^:\]]+)\]")
+        from engine.agent import strip_internal_markers
         cleaned = file_pat.sub("", text)
         cleaned = image_pat.sub("", cleaned)
         cleaned = video_pat.sub("", cleaned).strip()
+        cleaned = strip_internal_markers(cleaned)
 
         from engine import tool_scope
         # 文件附件（原逻辑）

@@ -3890,8 +3890,10 @@ def tts_tool(text: str, voice: str = "", save_to: str = "") -> Dict:
     """
     try:
         from engine.tts_engine import get_tts
+        from engine.agent import strip_internal_markers
         import tempfile
 
+        text = strip_internal_markers(text)
         tts = get_tts()
 
         if not tts.is_available():

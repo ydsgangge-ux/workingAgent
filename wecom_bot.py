@@ -491,12 +491,14 @@ class WecomBot:
     @staticmethod
     def _extract_artifacts(text: str):
         """剥离 [image:]/[download:]/[video:] 标记，返回 (纯文本, [(类型, 文件名, 显示名)])"""
+        from engine.agent import strip_internal_markers
         artifacts = []
         for pat, kind in ((FILE_PAT, "file"), (IMAGE_PAT, "image"), (VIDEO_PAT, "video")):
             for m in pat.finditer(text or ""):
                 artifacts.append((kind, m.group(1), m.group(2)))
             text = pat.sub("", text or "")
         text = VOICE_TOKEN_PAT.sub("", text)
+        text = strip_internal_markers(text)
         return text.strip(), artifacts
 
     @staticmethod
@@ -651,7 +653,9 @@ class WecomBot:
     @staticmethod
     def _voice_plain_text(text: str) -> str:
         """去掉产物标记 / 表情 / 括注，只留可朗读文本"""
-        plain = re.sub(r"\[(?:image|video|download|file):[^\]]*\]", "", text or "")
+        from engine.agent import strip_internal_markers
+        plain = strip_internal_markers(text)
+        plain = re.sub(r"\[(?:image|video|download|file):[^\]]*\]", "", plain)
         plain = re.sub(r"\[(?:face|表情):[^\[\]:]{1,10}\]", "", plain)
         plain = re.sub(r"（[^）]{0,30}）", "", plain)
         plain = VOICE_TOKEN_PAT.sub("", plain)

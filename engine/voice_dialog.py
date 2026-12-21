@@ -165,6 +165,11 @@ class VoiceDialog:
         try:
             ai_result = self.agent.process(recognized_text)
             response_text = ai_result.get("response", "")
+            try:
+                from engine.agent import strip_internal_markers
+                response_text = strip_internal_markers(response_text)
+            except Exception:
+                pass
         except Exception as e:
             self._set_state(DialogState.IDLE)
             return {"ok": False, "error": f"A层处理失败: {e}"}

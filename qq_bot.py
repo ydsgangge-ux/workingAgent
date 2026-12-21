@@ -902,7 +902,9 @@ class QQBot:
     @staticmethod
     def _voice_plain_text(text: str) -> str:
         """去掉产物标记、QQ 表情、emoji，只留可朗读的文字"""
-        plain = re.sub(r"\[(?:image|video|download|file):[^\]]*\]", "", text or "")
+        from engine.agent import strip_internal_markers
+        plain = strip_internal_markers(text)
+        plain = re.sub(r"\[(?:image|video|download|file):[^\]]*\]", "", plain)
         plain = FACE_TOKEN_RE.sub("", plain)
         # 括注是“打字/动作”描写，如（笑，打字很慢），念出来很怪
         plain = re.sub(r"（[^）]{0,30}）", "", plain)
@@ -1152,9 +1154,11 @@ class QQBot:
         file_pat = re.compile(r"\[download:([^:\]]+):([^:\]]+)\]")
         image_pat = re.compile(r"\[image:([^:\]]+):([^:\]]+)\]")
         video_pat = re.compile(r"\[video:([^:\]]+):([^:\]]+)\]")
+        from engine.agent import strip_internal_markers
         cleaned = file_pat.sub("", text)
         cleaned = image_pat.sub("", cleaned)
         cleaned = video_pat.sub("", cleaned).strip()
+        cleaned = strip_internal_markers(cleaned)
 
         from engine import tool_scope
         for m in file_pat.finditer(text):

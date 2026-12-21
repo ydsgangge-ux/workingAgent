@@ -27,7 +27,12 @@ _VISIBLE_RE = re.compile(r"[0-9A-Za-z\u4e00-\u9fff]")
 
 def clean_for_speech(text: str) -> str:
     """去掉（笑）、（叹气）、*微笑* 这类动作/表情描述，只留要说的话。"""
-    text = _STAGE_RE.sub("", text or "")
+    try:
+        from engine.agent import strip_internal_markers
+        text = strip_internal_markers(text or "")
+    except Exception:
+        text = text or ""
+    text = _STAGE_RE.sub("", text)
     text = text.replace("（", "").replace("）", "")
     text = re.sub(r"[ \t]+", " ", text).strip()
     return text if _VISIBLE_RE.search(text) else ""

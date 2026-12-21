@@ -473,6 +473,11 @@ class FastVoiceSession:
         reply = str(
             (result or {}).get("response") or (result or {}).get("text") or ""
         ).strip()
+        try:
+            from engine.agent import strip_internal_markers
+            reply = strip_internal_markers(reply).strip()
+        except Exception:
+            pass
         if not reply:
             self._emit("status", "Agent 没有返回内容")
             return

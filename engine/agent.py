@@ -56,6 +56,16 @@ _GREETING_RE = re.compile(
 )
 
 
+# 系统写入历史/记忆的内部事件标记：只用于背景标注，不是对话正文
+INTERNAL_MARKER_PATTERN = r"\[(?:我主动发送的消息|我主动分享的图片|定时提醒)\]"
+INTERNAL_MARKER_RE = re.compile(INTERNAL_MARKER_PATTERN)
+
+
+def strip_internal_markers(text: str) -> str:
+    """去掉内部事件标记，防止被模型复述进回复或被语音朗读"""
+    return INTERNAL_MARKER_RE.sub("", text or "")
+
+
 # ── 共享系统提示：所有模型调用逐字相同的前缀，用于命中上下文缓存 ──
 # 这里只能放“每轮都不变”的内容；时间、情绪、记忆、历史一律不能进来。
 GENERAL_RULES = """【通用规则】
@@ -63,7 +73,8 @@ GENERAL_RULES = """【通用规则】
 - 时间是此刻的【当前时间】；记忆和对话历史里的时间都是过去，不能当作现在
 - 记忆自然融入回应，不说“根据我的记忆”
 - [图片:...]、[download:...]、[video:...]、[[voice]] 是系统标记：不要向用户解释，也不要自行编造；没有对应标记时不要说“已发送/已生成文件”
-- 历史里 [我主动发送的消息] 和 [我主动分享的图片] 是你之前主动发给对方的；方括号内是过去时间，不是现在"""
+- 历史里 [我主动发送的消息] 和 [我主动分享的图片] 是你之前主动发给对方的；方括号内是过去时间，不是现在
+- 上述主动消息标记和 [定时提醒] 只用于系统历史标注：回复里绝对不能原样输出这些标记，也不要把历史里的主动消息复述、汇总成一条回复（除非用户明确问起，再按当前问题回答）"""
 
 
 SELF_PERCEPTION_RULES = """请用第一人称，用1-2句话描述你此刻的内心感受和身体状态。不要提AI，不要提代码，不要提数据。像真人一样自然地感受你现在的处境。生活状态只是背景，若其中时间与当前真实时间冲突，一律以当前真实时间为准。
@@ -503,7 +514,7 @@ class ConsciousnessAgent:
                 if role != "assistant":
                     continue
                 content = (msg.get("content") or "").strip()
-                if not content.startswith("[我主动发送的消息]"):
+                if not content.startswith(("[我主动发送的消息]", "[我主动分享的图片]")):
                     continue
                 try:
                     ts = datetime.fromisoformat(msg.get("ts", ""))
@@ -511,7 +522,7 @@ class ConsciousnessAgent:
                     return ""
                 if ts < cutoff:
                     return ""
-                return content.replace("[我主动发送的消息]", "", 1).strip()
+                return strip_internal_markers(content).strip()
             return ""
         except Exception:
             return ""
@@ -1187,8 +1198,18 @@ class ConsciousnessAgent:
                 response = f"抱歉，我在组织回应时遇到了问题：{e}"
                 break
             if response and response.strip():
+                if INTERNAL_MARKER_RE.search(response):
+                    # 模型偶尔会把历史里的主动消息/定时提醒标记复述进回复。
+                    # 这类内容不是给用户的回应，必须丢弃重试，不能发给用户或语音朗读。
+                    self._log("回应", "检测到复述内部事件标记，丢弃并重试")
+                    response = ""
+                    continue
                 break  # 拿到正常内容，结束重试
             self._log("回应", f"回应为空值，重新生成正在继续（第{_attempt + 1}次）")
+        if response and INTERNAL_MARKER_RE.search(response):
+            # 重试后仍有：宁可不发，也不能把内部标记/旧主动消息当回复发出去
+            self._log("回应", "重试后仍复述内部事件标记，改用兜底回复")
+            response = ""
         if not response or not response.strip():
             # 重试完毕后仍为空，给一句自然兜底，不裸发空消息
             response = f"（张了张嘴，没想出该说什么）"
@@ -1848,6 +1869,10 @@ class ConsciousnessAgent:
                 messages.append({"role": "user",
                                  "content": f"{stamp}{uname}：{content}"})
             else:
+                # 主动消息/定时提醒是系统写入历史的事件记录，不是普通对话回复。
+                # 这类记录会被回应模型当格式示例复述，不能作为 assistant 消息送进回应上下文。
+                if INTERNAL_MARKER_RE.search(content):
+                    continue
                 # 自己的历史回复不加时间戳：模型会模仿 assistant 消息的开头格式，
                 # 从而在新回复前也输出 “[12-01 15:16]”。时间只保留在 user 消息里。
                 messages.append({"role": "assistant", "content": content})
@@ -1866,6 +1891,10 @@ class ConsciousnessAgent:
         news_section: str = "",
     ) -> str:
         _gen_uid = history_uid or current_user_id or "default"
+        # 历史记忆/推理里可能残留旧的内部事件标记，进入回应上下文前先清掉，避免强化模仿
+        memory_context = strip_internal_markers(memory_context)
+        inner_reasoning = strip_internal_markers(inner_reasoning)
+        response_intent = strip_internal_markers(response_intent)
         system_text = self._shared_system(
             RESPONSE_RULES, channel_hints, include_lang=True)
 
@@ -2072,7 +2101,7 @@ class ConsciousnessAgent:
             result = result.strip()
             if not result or "null" in result.lower():
                 return None
-            result = result.strip('"').strip('"').strip('"')
+            result = strip_internal_markers(result.strip('"').strip('"').strip('"')).strip()
 
             if len(result) < 3:
                 return None

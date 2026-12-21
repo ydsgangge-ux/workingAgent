@@ -75,7 +75,8 @@ def _inherit_mimo_key(cfg: dict) -> str:
 
 def _clean_tts_text(text: str, keep_tags: bool = False) -> str:
     """去掉 Markdown 噪音。keep_tags=True 时保留 () []，供 MiMo 风格/音频标签使用"""
-    src = text or ""
+    from engine.agent import strip_internal_markers
+    src = strip_internal_markers(text or "")
     if keep_tags:
         clean = re.sub(r'[*#`_<>|]', '', src)
     else:
@@ -160,6 +161,8 @@ class TTSEngine:
         """
         异步朗读文本（不阻塞 UI）
         """
+        from engine.agent import strip_internal_markers
+        text = strip_internal_markers(text)
         if not self.enabled or not text.strip():
             return
 

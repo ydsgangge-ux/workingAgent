@@ -197,7 +197,8 @@ async def chat(req: ChatRequest, current: dict = Depends(_get_current_user)):
             timeout=120
         )
         print(f"[chat] 处理完成", flush=True)
-        reply  = result.get("response", str(result))
+        from engine.agent import strip_internal_markers
+        reply  = strip_internal_markers(result.get("response", str(result)))
 
         # 检查工具调用结果中是否有图片
         for step in result.get("tool_steps", []):

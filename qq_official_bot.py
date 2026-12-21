@@ -417,12 +417,14 @@ class QQOfficialBot:
 
     @staticmethod
     def _extract_artifacts(text: str):
+        from engine.agent import strip_internal_markers
         artifacts = []
         for pat, kind in ((FILE_PAT, "file"), (IMAGE_PAT, "image"), (VIDEO_PAT, "video")):
             for m in pat.finditer(text or ""):
                 artifacts.append((kind, m.group(1), m.group(2)))
             text = pat.sub("", text or "")
         text = VOICE_TOKEN_PAT.sub("", text)
+        text = strip_internal_markers(text)
         return text.strip(), artifacts
 
     @staticmethod
@@ -582,7 +584,9 @@ class QQOfficialBot:
 
     @staticmethod
     def _voice_plain(text: str) -> str:
-        plain = re.sub(r"\[(?:image|video|download|file):[^\]]*\]", "", text or "")
+        from engine.agent import strip_internal_markers
+        plain = strip_internal_markers(text)
+        plain = re.sub(r"\[(?:image|video|download|file):[^\]]*\]", "", plain)
         plain = re.sub(r"（[^）]{0,30}）", "", plain)
         plain = VOICE_TOKEN_PAT.sub("", plain)
         plain = re.sub(r"[\U0001F000-\U0001FAFF\u2190-\u2BFF]", "", plain)

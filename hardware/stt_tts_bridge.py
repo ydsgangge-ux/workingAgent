@@ -78,6 +78,11 @@ class STTTTSBridge:
                 or result.get("text")
                 or ""
             )
+            try:
+                from engine.agent import strip_internal_markers
+                reply = strip_internal_markers(reply)
+            except Exception:
+                pass
             if reply:
                 print(f"[Bridge/Agent] Levy: {reply[:60]}...")
             return reply
@@ -91,6 +96,11 @@ class STTTTSBridge:
 
     async def tts(self, text: str) -> bytes:
         """文字 → PCM（16bit, 16000Hz, 单声道）"""
+        try:
+            from engine.agent import strip_internal_markers
+            text = strip_internal_markers(text)
+        except Exception:
+            pass
         if not text.strip():
             return b""
 
